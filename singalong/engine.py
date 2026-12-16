@@ -41,6 +41,7 @@ class Engine:
         self.choir: deque = deque(maxlen=4)              # live harmony blocks from the director
         self._primed = False
         self._cue = np.zeros((0, 2), np.float32)
+        self.loudness = 0.0                              # of the record alone, for the screen
         self._slew = 1 / (0.03 * SR)
         self.level = np.ones(2)                          # auto-balance: vocals, band (slow)
         self._lv = np.ones(2, np.float32)
@@ -167,6 +168,7 @@ class Engine:
                 out[i:i + k] = y
                 self._fifo = [v[k:], b[k:], p + k, None if c is None else c[k:]] if k < len(v) else []
                 i += k
+            self.loudness = float(np.sqrt(np.mean(out ** 2)))
             if len(self._cue):
                 c, self._cue = self._cue[:frames], self._cue[frames:]
                 out[:len(c)] += c

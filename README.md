@@ -28,9 +28,12 @@ There is no band. Your voice comes back as one to four harmony singers, in the s
 Or use no buttons at all: start singing and the others find you. Stop for a couple of lines and they wait.
 Say "two singers", "four singers", "backing singers", "everyone in" or "just me" to change things.
 
-## The screen is a memory game
+## The screen
 
-It shows no words while you're on it, only your voice moving, with a line for each harmony singer. Stall, and the
+You are the gold shape and the record is the blue-green one. Whoever is singing takes the middle and moves with
+the sound; at each handover a stream of light crosses from one to the other. Sing together and they overlap.
+
+It is also a memory game. It shows no words while you're on it. Stall, and the
 next word's first letter appears. Still stuck, and you get that one word. Each line you sing from memory adds a
 ring of light; needing a whole word lets them go. `--hints letter` never gives the word; `--hints off` gives nothing.
 

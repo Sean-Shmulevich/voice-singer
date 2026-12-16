@@ -60,7 +60,7 @@ def find_song(name: str | None) -> Path:
         return Path(name)
     songs = ROOT / "songs"
     ready = sorted(p.parent for p in songs.glob("*/song.json"))
-    slug = lambda s: "_".join(s.lower().replace("-", " ").replace("_", " ").split())
+    slug = lambda s: "_".join(s.lower().replace("'", "").replace(chr(0x2019), "").replace("-", " ").replace("_", " ").split())
     if name is None:
         return songs / DEFAULT
     want = slug(name)

@@ -23,7 +23,8 @@ const INK=['255,196,110','255,122,110','196,130,255','110,180,255','120,230,190'
 const ink=(i,a)=>'rgba('+INK[i]+','+Math.max(0,a)+')';
 const NAMES={solo:'just you + your harmonies',backing:'you + the backing singers',everyone:'everyone in',
  trade:'take turns',duet:'together',karaoke:'the band is yours'};
-let s={voice:0,singers:0,streak:0},lv=0,rings=[],last='',timer,seen=0;
+const TRACK='88,214,224'; // the record: always this one cool colour
+let s={voice:0,singers:0,streak:0,track:0,turn:'you'},lv=0,tl=0,side=0,here=0,sparks=[],rings=[],last='',timer,seen=0;
 const t0=performance.now();
 function fit(){const d=Math.min(2,devicePixelRatio||1);c.width=innerWidth*d;c.height=innerHeight*d;g.setTransform(d,0,0,d,0,0)}
 addEventListener('resize',fit);fit();
@@ -39,27 +40,45 @@ es.onmessage=e=>{const n=JSON.parse(e.data);if(!('voice' in n))return;
  const live=rings.filter(r=>!r.gone).length;
  if(n.streak<live)rings.forEach(r=>r.gone=r.gone||performance.now());
  for(let k=n.streak<live?0:live;k<n.streak;k++)rings.push({born:performance.now(),gone:0});
+ if(n.turn!==s.turn&&n.turn!=='both'&&s.turn!=='both'&&!calm)
+  for(let k=0;k<70;k++)sparks.push({at:performance.now()+k*5,to:n.turn==='track',a:Math.random()*6.283,r:Math.random(),bow:Math.random()*2-1});
  s=n;seen=performance.now()};
 es.onerror=()=>{if(performance.now()-seen>1500)tell('the music has stopped - you can close this',1e9)};
 const press=k=>fetch('key/'+k,{method:'POST'});
 addEventListener('keydown',e=>{if(e.repeat||e.metaKey||e.ctrlKey||e.altKey)return;
  if(e.code==='Space'){e.preventDefault();press('space')}else if(/^[a-z0-9]$/.test(e.key))press(e.key)});
 addEventListener('pointerdown',()=>press('space'));
-function voice(R,i,t,amp){ // a closed, living line: each singer is one
+function voice(R,i,t,amp,cx,cy){ // a closed, living line: each singer is one
  const N=140;g.beginPath();
  for(let k=0;k<=N;k++){const a=k/N*Math.PI*2,q=i*1.7;
   const w=Math.sin(a*3+t*1.1+q)*.5+Math.sin(a*5-t*1.7+q*2)*.3+Math.sin(a*(9+i*2)+t*(3+i)+q)*.35*amp;
-  const r=R*(1+w*(.025+amp*.17)),x=innerWidth/2+Math.cos(a)*r,y=innerHeight/2+Math.sin(a)*r;
+  const r=R*(1+w*(.025+amp*.17)),x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r;
   k?g.lineTo(x,y):g.moveTo(x,y)}
  g.closePath()}
 function draw(now){
  const t=(now-t0)/1000*(calm?.25:1),R=Math.min(innerWidth,innerHeight)*.19;
  lv+=(s.voice-lv)*(s.voice>lv?.35:.08);
+ tl+=((s.track||0)-tl)*((s.track||0)>tl?.4:.1);
+ // side: 0 = your turn, 1 = the track's, 0.5 = together. Whoever is singing takes the middle.
+ side+=((s.turn==='track'?1:s.turn==='both'?.5:0)-side)*(calm?1:.09);
+ here+=((s.turn==='you'&&s.mode!=='trade'?0:1)-here)*.06;
+ const cy=innerHeight/2,mid=innerWidth/2,D=Math.min(R*2.75,mid-R*.5);
+ const both=1-Math.abs(side-.5)*2,gap=D*(1-both*.72);
+ const mx=mid-side*gap,ox=mid+(1-side)*gap,ms=1-.62*side+both*.18,os=.38+.62*side+both*.18;
  g.globalCompositeOperation='source-over';g.fillStyle='rgba(11,10,16,.34)';g.fillRect(0,0,innerWidth,innerHeight);
  g.globalCompositeOperation='lighter';
  const dim=s.hint?.35:1,n=1+(s.singers||0);
+ if(here>.02){ // the track: ribbed like a record, pushed outwards by its own sound
+  const q=R*os*(1+tl*.2);
+  for(let k=0;k<5;k++){voice(q*(1-k*.15),5,t*.8-k*.22,tl*(1-k*.14),ox,cy);
+   g.strokeStyle='rgba('+TRACK+','+(.22+.6*tl)*(1-k*.16)*here*dim+')';g.lineWidth=k?1.2:2.2+tl*2.5;g.stroke()}}
+ sparks=sparks.filter(p=>now-p.at<750);
+ for(const p of sparks){const u=(now-p.at)/750;if(u<0)continue;
+  const e=u*u*(3-2*u),from=p.to?mx:ox,to=p.to?ox:mx,w=R*.5*p.r;
+  g.beginPath();g.arc(from+(to-from)*e+Math.cos(p.a)*w,cy+Math.sin(p.a)*w-Math.sin(u*Math.PI)*R*.7*p.bow,1+1.8*(1-u),0,7);
+  g.fillStyle='rgba('+((u<.5)===p.to?INK[0]:TRACK)+','+Math.sin(u*Math.PI)*.8+')';g.fill()}
  for(let i=n-1;i>=0;i--){const amp=i?lv*.85:lv,on=i?Math.min(1,lv*2.4):1;
-  voice(R*(1+i*.17*on)+lv*R*.22,i,t,amp);
+  voice((R*(1+i*.17*on)+lv*R*.22)*ms,i,t,amp,mx,cy);
   g.strokeStyle=ink(i,(i?.75*on:.35+.6*lv)*dim);g.lineWidth=i?1.6:2.4+lv*3;g.stroke();
   if(!i){g.fillStyle=ink(0,(.015+.06*lv)*dim);g.fill()}}
  // lines sung from memory: rings of light, let go when you needed the word

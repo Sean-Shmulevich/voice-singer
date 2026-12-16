@@ -12,5 +12,7 @@ def test_find_song_by_loose_name(tmp_path, monkeypatch):
         assert live.find_song(q).name == "happy_together"
     assert live.find_song(None).name == live.DEFAULT
     assert live.find_song("Not Here Yet").name == "not_here_yet"   # so the error can say where to put it
+    for q in ("She's From Texas", f"She{chr(0x2019)}s From Texas", "shes_from_texas"):
+        assert live.find_song(q).name == "shes_from_texas"
     with pytest.raises(SystemExit):
         live.find_song("h")                                        # matches both

@@ -71,8 +71,10 @@ class Stage:
     def show(self, d):
         """Called from the audio loop: only builds a small dict."""
         v = d.vad
+        turn = "you" if not d.eng.playing else "track" if d.mode == "trade" else "both"
         self.state = dict(
             voice=round(max(0.0, min(1.0, (v.level - v.floor - 6) / 35)), 3) if v.speech and v.quiet < 20 else 0,
             hint=d.hint.text, kind=d.hint.level, streak=d.hint.streak, best=d.hint.best,
             mode=d.mode, mix=d.mix if d.mode == "acappella" else "",
-            singers=d.harm.n if d.mode == "acappella" else 0, music=d.eng.playing)
+            singers=d.harm.n if d.mode == "acappella" else 0, music=d.eng.playing, turn=turn,
+            track=round(min(1.0, d.eng.loudness * 5), 3) if d.eng.playing else 0)

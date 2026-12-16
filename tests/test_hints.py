@@ -85,6 +85,27 @@ def test_letter_only_and_off(song, model):
         assert max([len(h) for h in watch(r, 9)] or [0]) == biggest
 
 
+def test_screen_shows_whose_turn_it_is(song, model, voice):
+    from types import SimpleNamespace
+
+    from singalong.stage import Stage
+    r = Room(song, model, echo=0.3, strum=True)
+    s = SimpleNamespace()                      # show() only needs somewhere to put the state
+    show = lambda: (Stage.show(s, r.d), s.state)[1]
+    r.run(1.5)
+    assert show()["turn"] == "you" and show()["track"] == 0
+    r.sing(voice(LINES[0]))
+    r.run(until=lambda: r.eng.playing, limit=8)
+    r.run(0.8)
+    assert show()["turn"] == "track" and show()["track"] > 0.05
+    r.run(until=lambda: not r.eng.playing, limit=8)
+    r.step()
+    assert show()["turn"] == "you" and show()["track"] == 0
+    r.d.do("duet")
+    r.run(0.5)
+    assert show()["turn"] == "both"
+
+
 def test_stage_is_private_and_takes_only_known_keys(song, model):
     from singalong.stage import Stage
     keys = queue.Queue()
