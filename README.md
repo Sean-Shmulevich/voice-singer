@@ -49,3 +49,7 @@ and a Vosk recogniser limited to the lyric's words → fuzzy match → engine wi
 - `uv run pytest` sings to it in a simulated room, with an original test song.
 
 `singer.py` is the first, simple version that plays clips when you stop talking.
+
+## License
+
+MIT, for the code in this repo. It doesn't cover any recording or lyrics you use with it.
