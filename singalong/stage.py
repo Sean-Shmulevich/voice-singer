@@ -68,11 +68,12 @@ class Stage:
         self.url = f"http://127.0.0.1:{self.port}/{secret}/"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def show(self, d):
+    def show(self, d, recording=False):
         """Called from the audio loop: only builds a small dict."""
         v = d.vad
         turn = "you" if not d.eng.playing else "track" if d.mode == "trade" else "both"
         self.state = dict(
+            rec=recording,
             voice=round(max(0.0, min(1.0, (v.level - v.floor - 6) / 35)), 3) if v.speech and v.quiet < 20 else 0,
             hint=d.hint.text, kind=d.hint.level, streak=d.hint.streak, best=d.hint.best,
             mode=d.mode, mix=d.mix if d.mode == "acappella" else "",

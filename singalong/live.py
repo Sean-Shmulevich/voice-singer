@@ -5,6 +5,7 @@ import argparse
 import gc
 import queue
 import select
+import shutil
 import sys
 import threading
 import time
@@ -81,6 +82,8 @@ def main():
     ap.add_argument("--hints", choices=["both", "letter", "off"], default="both",
                     help="when you stall: first letter then the word, only ever the letter, or nothing")
     ap.add_argument("--no-screen", action="store_true", help="don't open the stage in the browser")
+    ap.add_argument("--no-record", action="store_true", help="don't keep a recording of the singing")
+    ap.add_argument("--takes", type=Path, default=ROOT / "takes", help="where recordings go (default: %(default)s)")
     ap.add_argument("--no-aec", action="store_true", help="skip echo cancelling (headphones only)")
     ap.add_argument("--no-denoise", action="store_true", help="skip RNNoise")
     ap.add_argument("--balance", type=float, default=-3.0,
@@ -143,6 +146,15 @@ def main():
     sys.setswitchinterval(0.0005)  # let the audio thread in promptly
     gc.collect()
     gc.freeze()                    # and never stop it to re-scan everything loaded so far
+    take = None
+    if not a.no_record:
+        from .takes import KEEP_FREE, Take, folder_size
+        a.takes.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(a.takes).free < KEEP_FREE * 2:
+            print("(not recording: the disk is nearly full)")
+        else:
+            take = Take(a.takes, a.song, song, d, delay)
+            print(f"● recording the singing to {take.dir}   (--no-record to turn off)")
     keys: queue.Queue = queue.Queue()
     restore = keyboard(keys) if sys.stdin.isatty() else lambda: None
     stage = None
@@ -165,8 +177,10 @@ def main():
                     print("The audio stopped - was the mic or speaker unplugged?")
                     return
                 d.feed(mic, ref)
+                if take:
+                    take.feed(mic)
                 if stage and d.t % 3 == 0:
-                    stage.show(d)
+                    stage.show(d, bool(take and not take.failed))
                 while not keys.empty():
                     k = keys.get()
                     if k == "q":
@@ -179,6 +193,13 @@ def main():
         pass
     finally:
         restore()
+        if take:
+            got = take.close()
+            if take.failed:
+                print(f"(the recording stopped early: {take.failed})")
+            if got:
+                print(f"Saved {got['seconds_sung']:.0f}s of singing ({folder_size(take.dir) / 1e6:.0f} MB): {take.dir}")
+                print(f"All recordings together: {folder_size(a.takes) / 1e6:.0f} MB")
         if d.hint.best:
             print(f"Best run: {d.hint.best} line{'s' * (d.hint.best != 1)} from memory.")
         if drops[0]:

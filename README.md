@@ -37,6 +37,18 @@ It is also a memory game. It shows no words while you're on it. Stall, and the
 next word's first letter appears. Still stuck, and you get that one word. Each line you sing from memory adds a
 ring of light; needing a whole word lets them go. `--hints letter` never gives the word; `--hints off` gives nothing.
 
+## Recordings
+
+Every performance is kept in `takes/`, one folder each, so the singing can be studied later. A small red dot shows
+on screen while it records. Nothing is uploaded, git ignores the folder, and you can delete any of it.
+
+- `voice.flac`: the singer, with the song cancelled out. `mic.flac`: the microphone untouched.
+- `take.json`: the song, the date, and every sung part with its time in the recording and its place in the song.
+- `timeline.jsonl`: the same story ten times a second.
+
+Expect roughly 5 to 10 MB a minute. A session where nobody sings isn't kept, and recording stops if
+the disk drops to 1 GB free. `--no-record` turns it off. Tell people before they sing.
+
 ## Other ways to sing
 
     uv run python -m singalong happy              # take turns: it picks up from your next word

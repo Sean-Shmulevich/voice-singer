@@ -215,6 +215,7 @@ class Director:
                     self.say("  (couldn't place that - try a few more words)")
                 self._forget()
         elif v.quiet >= (HOLD_LINE_END if self._ends_line(m.end) else HOLD_MID_LINE) + slack:
+            self.log.append((self.t, "placed", (max(0, m.end - m.n + 1), m.end)))
             self._answer(m.end + 1, wait=v.quiet * 10)
 
     def _ends_line(self, i: int) -> bool:
@@ -336,6 +337,7 @@ class Director:
         if m and (m.n >= 3 or (known and 0 <= m.end - self.at_word <= 4)):
             at = self.song.words[m.end].e + PARTIAL_LAG
             self.place = (self.t, at)
+            self.log.append((self.t, "placed", (max(0, m.end - m.n + 1), m.end)))
             if solo and m.end != self.at_word:
                 w = self.song.words
                 if self._ends_line(m.end) and (self.at_word is None or w[self.at_word].line <= w[m.end].line):
@@ -414,10 +416,11 @@ class Director:
                 err = self.song.words[j].s - at
                 rank = (agree, -abs(err))
                 if best is None or rank > best[0]:
-                    best = (rank, err)
+                    best = (rank, err, j)
             if best and abs(best[1]) < 1.5:
                 self.you.append((when, at + best[1] - when))
                 self.log.append((self.t, "err", best[1]))
+                self.log.append((self.t, "word", dict(word=best[2], t=round(when - BLOCK / SR, 2), late=round(-best[1], 3))))
 
     def _steer(self):
         """Nudge speed so the song lands where you are. The band moves less in karaoke.

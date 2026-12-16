@@ -4,6 +4,8 @@ __pycache__/
 .laptop-run/
 .env*
 models/
+# People's voices: private, never published.
+takes/
 # Recordings, stems and lyrics are your own copy; keep them out of git, wherever they are.
 songs/*
 !songs/README.md
