@@ -1,0 +1,4 @@
+# Clips to cut from your copy of the recording. Copy to life_is_a_highway.cues and fill in.
+# START END [label]   (seconds or m:ss; each conversational turn plays the next clip)
+# 0:00  0:12  intro
+# 1:05  1:20  chorus

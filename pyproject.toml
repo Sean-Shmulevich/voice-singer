@@ -1,0 +1,29 @@
+[project]
+name = "voice-singer"
+version = "0.1.0"
+description = "Live sing-along: trade lines, duet or karaoke with your own recording"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "sounddevice>=0.4.6",
+    "vosk==0.3.44",
+    "pyrnnoise>=0.4.6",
+    "scipy>=1.17.1",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+prepare = [
+    "demucs>=4.0.1",
+    "soundfile>=0.14.0",
+    "stable-ts>=2.19.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "test_vad.py"]
+filterwarnings = ["ignore::SyntaxWarning"]

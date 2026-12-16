@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.laptop-run/
+.env*
+models/
+# Recordings, stems and lyrics are your own copy; keep them out of git, wherever they are.
+songs/*
+!songs/README.md
+!songs/*.cues.example
+*.mp3
+*.m4a
+*.aac
+*.wav
+*.flac
+*.ogg
+*.opus
+*.aif
+*.aiff
+*.mp4
+*.lrc
+song.json
+lyrics*.txt
+words*.txt
