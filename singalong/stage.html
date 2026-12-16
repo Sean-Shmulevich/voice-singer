@@ -10,6 +10,10 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 #hint span{padding:0 5vw;text-shadow:0 0 60px #ffb35a66}
 #say{position:fixed;left:0;right:0;bottom:2.5vh;text-align:center;font:500 clamp(15px,1.7vw,24px)/1.4 -apple-system,system-ui,sans-serif;
  color:#b9b2c9;opacity:0;transition:opacity .9s}
+#ly{position:fixed;left:5vw;right:5vw;top:63vh;text-align:center;font-family:"New York",Georgia,serif;opacity:0;transition:opacity .5s}
+#now{font-size:clamp(26px,4.6vw,76px);line-height:1.2;color:#8d879c;text-wrap:balance}
+#now span{transition:color .25s}#now .on{color:#ffe3ac}#now .at{color:#fff}
+#next{margin-top:1.6vh;font-size:clamp(17px,2.2vw,36px);color:#5f5a6e;text-wrap:balance}
 #rec{position:fixed;right:22px;top:20px;width:9px;height:9px;border-radius:50%;background:#ff4d4d;opacity:0;transition:opacity .4s}
 #rec.on{opacity:.75}
 #say.on{opacity:1;transition:opacity .2s}
@@ -17,6 +21,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 <canvas id="c" aria-hidden="true"></canvas>
 <div id="hint" aria-live="assertive"><span></span></div>
 <div id="say" role="status"></div>
+<div id="ly"><div id="now"></div><div id="next"></div></div>
 <div id="rec" role="img" aria-label="recording"></div>
 <script>
 const c=document.getElementById('c'),g=c.getContext('2d'),hint=document.getElementById('hint'),glyph=hint.firstChild,say=document.getElementById('say');
@@ -27,10 +32,16 @@ const ink=(i,a)=>'rgba('+INK[i]+','+Math.max(0,a)+')';
 const NAMES={solo:'just you + your harmonies',backing:'you + the backing singers',everyone:'everyone in',
  trade:'take turns',duet:'together',karaoke:'the band is yours'};
 const TRACK='88,214,224'; // the record: always this one cool colour
-let s={voice:0,singers:0,streak:0,track:0,turn:'you'},lv=0,tl=0,side=0,here=0,sparks=[],rings=[],last='',timer,seen=0;
+let s={voice:0,singers:0,streak:0,track:0,turn:'you'},lv=0,tl=0,up=0,side=0,here=0,sparks=[],rings=[],last='',timer,seen=0;
 const t0=performance.now();
 function fit(){const d=Math.min(2,devicePixelRatio||1);c.width=innerWidth*d;c.height=innerHeight*d;g.setTransform(d,0,0,d,0,0)}
 addEventListener('resize',fit);fit();
+const ly=document.getElementById('ly'),nowEl=document.getElementById('now'),nextEl=document.getElementById('next');let shown=-1;
+function words(L){
+ ly.style.opacity=L?L.show:0;if(!L)return;
+ if(L.line!==shown){shown=L.line;nowEl.replaceChildren(...L.now.flatMap(w=>{const e=document.createElement('span');e.textContent=w;return[e,' ']}));nextEl.textContent=L.next}
+ [...nowEl.children].forEach((e,i)=>{e.className=i===L.at?'at':i<L.at?'on':''})}
+const LANE={gentle:'the words stay, the voice fades as you find it',letgo:'the voice fades, then the words',jump:'jump in wherever you know it',memory:'from memory'};
 function tell(x,ms=2600){say.textContent=x;say.classList.add('on');clearTimeout(timer);timer=setTimeout(()=>say.classList.remove('on'),ms)}
 const es=new EventSource('live');
 es.onmessage=e=>{const n=JSON.parse(e.data);if(!('voice' in n))return;
@@ -39,8 +50,9 @@ es.onmessage=e=>{const n=JSON.parse(e.data);if(!('voice' in n))return;
   glyph.style.fontSize='min('+w+'vw,'+h+'vh)'}
  hint.classList.toggle('on',!!n.hint);
  document.getElementById('rec').classList.toggle('on',!!n.rec);
- const key=[n.mode,n.mix,n.singers].join();
- if(key!==last){last=key;tell((NAMES[n.mix||n.mode]||'')+(n.singers?' · '+n.singers+' singer'+(n.singers>1?'s':''):''))}
+ words(n.lyrics);
+ const key=[n.mode,n.mix,n.singers,n.lane].join();
+ if(key!==last){last=key;tell((LANE[n.lane]||NAMES[n.mix||n.mode]||'')+(n.singers?' · '+n.singers+' singer'+(n.singers>1?'s':''):''))}
  const live=rings.filter(r=>!r.gone).length;
  if(n.streak<live)rings.forEach(r=>r.gone=r.gone||performance.now());
  for(let k=n.streak<live?0:live;k<n.streak;k++)rings.push({born:performance.now(),gone:0});
@@ -60,13 +72,14 @@ function voice(R,i,t,amp,cx,cy){ // a closed, living line: each singer is one
   k?g.lineTo(x,y):g.moveTo(x,y)}
  g.closePath()}
 function draw(now){
- const t=(now-t0)/1000*(calm?.25:1),R=Math.min(innerWidth,innerHeight)*.19;
+ const t=(now-t0)/1000*(calm?.25:1),R=Math.min(innerWidth,innerHeight)*(.19-.06*up);
+ up+=((s.lyrics?1:0)-up)*(calm?1:.05);
  lv+=(s.voice-lv)*(s.voice>lv?.35:.08);
  tl+=((s.track||0)-tl)*((s.track||0)>tl?.4:.1);
  // side: 0 = your turn, 1 = the track's, 0.5 = together. Whoever is singing takes the middle.
  side+=((s.turn==='track'?1:s.turn==='both'?.5:0)-side)*(calm?1:.09);
  here+=((s.turn==='you'&&s.mode!=='trade'?0:1)-here)*.06;
- const cy=innerHeight/2,mid=innerWidth/2,D=Math.min(R*2.75,mid-R*.5);
+ const cy=innerHeight*(.5-.18*up),mid=innerWidth/2,D=Math.min(R*2.75,mid-R*.5);
  const both=1-Math.abs(side-.5)*2,gap=D*(1-both*.72);
  const mx=mid-side*gap,ox=mid+(1-side)*gap,ms=1-.62*side+both*.18,os=.38+.62*side+both*.18;
  g.globalCompositeOperation='source-over';g.fillStyle='rgba(11,10,16,.34)';g.fillRect(0,0,innerWidth,innerHeight);
@@ -88,7 +101,7 @@ function draw(now){
  // lines sung from memory: rings of light, let go when you needed the word
  rings=rings.filter(r=>!r.gone||now-r.gone<1400);
  rings.slice(-24).forEach((r,i)=>{const age=Math.min(1,(now-r.born)/900),out=r.gone?(now-r.gone)/1400:0;
-  g.beginPath();g.arc(innerWidth/2,innerHeight/2,R*(1.9+i*.021+out*1.2),-Math.PI/2,-Math.PI/2+Math.PI*2*age);
+  g.beginPath();g.arc(innerWidth/2,cy,R*(1.9+i*.021+out*1.2),-Math.PI/2,-Math.PI/2+Math.PI*2*age);
   g.strokeStyle='rgba(255,214,150,'+(.5-.012*i)*(1-out)*(.75+.25*Math.sin(t*1.3+i))+')';g.lineWidth=1.3;g.stroke()});
  requestAnimationFrame(draw)}
 requestAnimationFrame(draw);

@@ -21,7 +21,7 @@ from .song import SR, Song
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT = "life_is_a_highway"
 KEYS = {"n": "now_you", "y": "your_turn", "t": "trade", "w": "duet", "k": "karaoke",
-        "a": "acappella", "v": "noband", "b": "full", "x": "auto", "0": "top", " ": "stop",
+        "a": "acappella", "v": "noband", "b": "full", "x": "auto", "0": "top", "l": "next_lane", " ": "stop",
         "1": "singers_1", "2": "singers_2", "3": "singers_3", "4": "singers_4"}
 
 
@@ -76,6 +76,7 @@ def main():
     ap.add_argument("song", nargs="?", help=f"song name, or a folder made by singalong.prepare (default: {DEFAULT})")
     ap.add_argument("--list-songs", action="store_true", help="show the songs that are ready")
     ap.add_argument("--mode", choices=["trade", "duet", "karaoke", "acappella"], default="trade")
+    ap.add_argument("--lane", choices=["gentle", "letgo", "jump", "memory"], default="gentle", help="karaoke: how it helps")
     ap.add_argument("--singers", type=int, choices=[1, 2, 3, 4], default=3, help="a cappella: harmony singers beside you")
     ap.add_argument("--style", choices=["auto", "full", "noband"], default="auto",
                     help="how it answers in trade mode (auto: drops the band now and then)")
@@ -132,10 +133,12 @@ def main():
     delay = a.delay / 1000 if a.delay is not None else sum(stream.latency)
     d = Director(song, eng, load_model(a.model), mode="trade", style=a.style, aec=not a.no_aec,
                  denoise=not a.no_denoise, balance=None if a.no_balance else a.balance,
-                 io_delay=delay, guide=not a.no_guide, singers=a.singers, hints=a.hints)
+                 io_delay=delay, guide=not a.no_guide, singers=a.singers, hints=a.hints, lane=a.lane)
     print(f"ready. audio delay {delay * 1000:.0f} ms. Sing a line from anywhere in the song.")
     if a.mode == "acappella":
         print("SPACE = next mix.   Or say: \"two singers\", \"backing singers\", \"everyone in\", \"just me\".   q = quit")
+    elif a.mode == "karaoke":
+        print("L = next lane.   Or say: \"show the words\", \"fade the words\", \"let me jump in\", \"hide the words\".   q = quit")
     else:
         print("say: " + ", ".join(f'"{p}"' for p in ("now you", "sing it with me", "karaoke mode", "your turn",
                                                       "choir mode", "no band", "with the band", "from the top", "stop the music")

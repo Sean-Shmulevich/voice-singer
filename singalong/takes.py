@@ -73,6 +73,9 @@ class Take:
             row = dict(t=at, song=None if pos is None else round(pos, 3), singing=self._singing(),
                        mode=d.mode + (":" + d.mix if d.mode == "acappella" else ""),
                        speed=round(d.eng.rate, 3), hint=d.hint.level)
+            if d.mode == "karaoke":
+                c = d.coach
+                row.update(mode="karaoke:" + c.lane, guide=round(c.gain, 2), know=round(c.know, 2), words=round(c.words, 2))
             self.rows.append(row)
             text.append(row)
         if not self.failed:

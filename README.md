@@ -28,12 +28,33 @@ There is no band. Your voice comes back as one to four harmony singers, in the s
 Or use no buttons at all: start singing and the others find you. Stop for a couple of lines and they wait.
 Say "two singers", "four singers", "backing singers", "everyone in" or "just me" to change things.
 
+## Karaoke, four ways
+
+    uv run python -m singalong happy --mode karaoke --lane gentle
+
+The band plays and the app works out how well you know the words. Help comes and goes gradually. Press **L** for
+the next lane, or say the phrase.
+
+| Lane | Words on screen | Guide voice | Say |
+| --- | --- | --- | --- |
+| `gentle` | always | fades as you show you know it; returns if you slip | "show the words" |
+| `letgo` | fade once the guide has gone | the same | "fade the words" |
+| `jump` | always | sings the song; steps back when you come in, takes over when you stop | "let me jump in" |
+| `memory` | only a hint when you stall | silent until you are lost | "hide the words" |
+
+In `jump`, the song follows your tempo (up to 18% either way) while the part is yours. Talking over the music does
+nothing: only the song's own words, in the right place, count.
+
+Each recording notes its lane, so after a few sessions you can see them side by side:
+
+    uv run python -m singalong.compare
+
 ## The screen
 
 You are the gold shape and the record is the blue-green one. Whoever is singing takes the middle and moves with
 the sound; at each handover a stream of light crosses from one to the other. Sing together and they overlap.
 
-It is also a memory game. It shows no words while you're on it. Stall, and the
+Except in the karaoke lanes that show the words, it is also a memory game. No words while you're on it. Stall, and the
 next word's first letter appears. Still stuck, and you get that one word. Each line you sing from memory adds a
 ring of light; needing a whole word lets them go. `--hints letter` never gives the word; `--hints off` gives nothing.
 
@@ -53,7 +74,7 @@ the disk drops to 1 GB free. `--no-record` turns it off. Tell people before they
 
     uv run python -m singalong happy              # take turns: it picks up from your next word
     uv run python -m singalong happy --mode duet      # together, following your pace
-    uv run python -m singalong happy --mode karaoke   # the band only; the lead helps if you drop out
+    uv run python -m singalong happy --mode karaoke   # the band, with help that fades (see above)
     uv run python -m singalong happy --mode acappella --singers 4
     uv run python -m singalong --list-songs
 

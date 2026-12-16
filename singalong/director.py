@@ -6,6 +6,7 @@ from collections import deque
 
 import numpy as np
 
+from .coach import LANES, NAMES, Coach
 from .ears import BLOCK, Ears, Recogniser, Vad
 from .engine import Engine
 from .harmony import Chords, Harmoniser
@@ -32,6 +33,8 @@ COMMANDS = {
     "three singers": "singers_3", "four singers": "singers_4",
     "just the vocals": "noband", "no band": "noband", "without the band": "noband",
     "bring back the band": "full", "with the band": "full", "mix it up": "auto",
+    "show the words": "lane_gentle", "fade the words": "lane_letgo", "let me jump in": "lane_jump",
+    "hide the words": "lane_memory",
     "from the top": "top", "start over": "top", "stop the music": "stop", "stop singing": "stop",
 }
 
@@ -45,7 +48,7 @@ MIX_NAMES = {"solo": "just you + your harmonies", "backing": "you + the backing 
 
 class Director:
     def __init__(self, song: Song, engine: Engine, model, *, mode="trade", style="auto", aec=True,
-                 denoise=True, balance: float | None = -3.0, io_delay=0.0, guide=True, singers=3, hints="both", say=print, seed=None):
+                 denoise=True, balance: float | None = -3.0, io_delay=0.0, guide=True, singers=3, hints="both", lane="gentle", say=print, seed=None):
         self.song, self.eng, self.say = song, engine, say
         self.mode, self.style, self.guide = mode, style, guide
         self.io_delay = io_delay                       # speaker + mic latency, seconds
@@ -71,6 +74,7 @@ class Director:
         self.harm = Harmoniser(Chords(song.chords), singers)
         self.mix = "solo"
         self.hint = Prompter(song, hints)
+        self.coach = Coach(song, lane, guide)
         self.turn_at = 0                  # block when it became your turn
         self.handed = False               # we sang, and now it's your line
         self.at_word: int | None = None   # last word you sang with nothing playing
@@ -123,6 +127,9 @@ class Director:
             residual = max(residual, (0.15 if self.eng.playing else 0.08) * a.gain * a.ref_peak)
             if self.eng.cueing:
                 self.hush = self.t + 30
+        elif self.mode == "karaoke" and self.ears.aec and self.eng.playing and self.coach.gain > 0.2:
+            # Same with the guide voice up: its leftovers are lyrics too, and must not pass for you.
+            residual = max(residual, 0.12 * self.ears.aec.gain * self.ears.aec.ref_peak)
         was = self.vad.speech
         loud = self.vad.feed(x, residual)
         if self.vad.speech and not was:
@@ -348,9 +355,11 @@ class Director:
 
     def _start_together(self, at: float):
         karaoke = self.mode == "karaoke"
+        if karaoke:
+            self.coach.restart(at)
         self.vox_on = not karaoke
         lead, band, back = (MIXES[self.mix] if self.mode == "acappella" else
-                            (0.0, 1.0, 0.0) if karaoke else (0.9, 1.0, 0.9))
+                            (self.coach.gain, 1.0, self.coach.gain) if karaoke else (0.9, 1.0, 0.9))
         self.eng.play(at, lead, band, back=back)
         if self.mode == "acappella":
             self.eng.fade_to(lead, band, 0.4, back)   # ease in under you
@@ -382,18 +391,8 @@ class Director:
             self._restart_timer()
         self._steer()
 
-        if self.mode == "karaoke" and self.guide:
-            # Lead vocal as a safety net: in if you've gone quiet while there are words to sing.
-            singing = self.song.words[cur].s <= pos <= self.song.words[cur].e + 0.3
-            lost = self.t - self.last_voice > 180
-            if lost and singing and not self.vox_on:
-                self.vox_on = True
-                self.eng.fade_to(0.6, 1.0, 0.25)
-                self.log.append((self.t, "guide_on", line))
-            elif self.vox_on and self.t - self.last_voice < 5 and self.vad.speech:
-                self.vox_on = False
-                self.eng.fade_to(0.0, 1.0, 0.4)
-                self.log.append((self.t, "guide_off", line))
+        if self.mode == "karaoke":
+            self.coach.update(self)
 
     def _measure(self, words: list, new_from: int):
         """Compare when you sang each word with when the song did."""
@@ -419,6 +418,8 @@ class Director:
                     best = (rank, err, j)
             if best and abs(best[1]) < 1.5:
                 self.you.append((when, at + best[1] - when))
+                if self.mode == "karaoke" and self.vad.speech and self.coach.hear(best[2], self.eng.pos):
+                    self.log.append((self.t, "heard", best[2]))
                 self.log.append((self.t, "err", best[1]))
                 self.log.append((self.t, "word", dict(word=best[2], t=round(when - BLOCK / SR, 2), late=round(-best[1], 3))))
 
@@ -430,6 +431,8 @@ class Director:
         if self.t % 10:
             return
         span = 0.06 if self.mode == "karaoke" else 0.18
+        if self.mode == "karaoke" and self.coach.lane == "jump":
+            span = 0.18 if self.coach.holder == "you" else 0.0    # your part, your tempo; its part, the record's
         want = 1.0
         if len(self.you) >= 3 and self.t - self.last_voice < 400:
             now = self.t * BLOCK / SR
@@ -487,8 +490,7 @@ class Director:
         self._forget()
         if cmd == "now_you":
             if self.mode == "karaoke":
-                self.vox_on = False
-                eng.fade_to(0.0, 1.0, 0.3)
+                self.coach.know, self.coach.holder = 1.0, "you"   # it fades itself out
             elif self.mode == "acappella":
                 self._set_mix("solo")
             elif eng.playing:
@@ -517,7 +519,9 @@ class Director:
             self.vox_on = cmd == "duet"
             if eng.playing:
                 eng.set_stop(None)
-                eng.fade_to(0.9 if self.vox_on else 0.0, 1.0, 0.25)
+                if cmd == "karaoke":
+                    self.coach.restart(eng.pos)
+                eng.fade_to(0.9 if self.vox_on else self.coach.gain, 1.0, 0.25)
                 self._restart_timer()
             else:
                 i = self.expect if self.expect < len(song.words) else 0
@@ -536,6 +540,17 @@ class Director:
                 cmd = mixes[(mixes.index(self.mix) + 1) % len(mixes)]
             self.mode, self.pending = "acappella", None
             self._set_mix(cmd if cmd in MIXES else self.mix)
+        elif cmd == "next_lane" or cmd.startswith("lane_"):
+            if cmd == "next_lane":
+                step = 1 if self.mode == "karaoke" else 0
+                lane = LANES[(LANES.index(self.coach.lane) + step) % len(LANES)]
+            else:
+                lane = cmd[5:]
+            self.coach.set_lane(lane)
+            self.log.append((self.t, "lane", lane))
+            self.say(f"  ◉ karaoke: {NAMES[lane]}")
+            if self.mode != "karaoke":
+                self.do("karaoke")
         elif cmd in ("noband", "full", "auto"):
             self.style = cmd
             if eng.playing and self.mode in ("trade", "duet"):

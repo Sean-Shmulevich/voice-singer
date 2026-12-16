@@ -32,7 +32,7 @@ def sing_along(r, voice, lines, upto=None):
 
 @pytest.mark.parametrize("mode", ["karaoke", "duet"])
 def test_dark_while_you_are_on_it_and_lines_count(song, model, voice, mode):
-    r = Room(song, model, echo=0.3, strum=True)
+    r = Room(song, model, echo=0.3, strum=True, lane="memory")
     r.d.do(mode)
     r.run(until=lambda: r.eng.pos >= song.words[0].s)
     sing_along(r, voice, [0, 1, 2, 3])
@@ -41,7 +41,7 @@ def test_dark_while_you_are_on_it_and_lines_count(song, model, voice, mode):
 
 
 def test_stall_gives_the_letter_then_the_word_then_dark_again(song, model, voice):
-    r = Room(song, model, echo=0.3, strum=True, guide=False)
+    r = Room(song, model, echo=0.3, strum=True, guide=False, lane="memory")
     r.d.do("karaoke")
     r.run(until=lambda: r.eng.pos >= song.words[0].s)
     sing_along(r, voice, [0, 1], upto=3)
@@ -80,7 +80,7 @@ def test_solo_follows_you_and_prompts_the_next_word(song, model, voice):
 
 def test_letter_only_and_off(song, model):
     for kind, biggest in (("letter", 1), ("off", 0)):
-        r = Room(song, model, hints=kind, guide=False)
+        r = Room(song, model, hints=kind, guide=False, lane="memory")
         r.d.do("karaoke")
         assert max([len(h) for h in watch(r, 9)] or [0]) == biggest
 

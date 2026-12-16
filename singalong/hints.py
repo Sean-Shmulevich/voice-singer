@@ -28,7 +28,8 @@ class Prompter:
         if together:
             self._count_line(d, singing)
         word = None if singing else (self._together(d) if together else self._alone(d))
-        if word is None or self.kind == "off":
+        showing = d.mode == "karaoke" and d.eng.playing and d.coach.words > 0.2
+        if word is None or self.kind == "off" or showing:
             self.level, self.since = 0, None
             return
         if self.since is None:

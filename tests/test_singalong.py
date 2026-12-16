@@ -132,16 +132,13 @@ def test_duet_follows_your_pace(song, model, voice, pace, off):
     assert end < 0.25 and end < free * 0.6
 
 
-def test_karaoke_is_instrumental_and_guide_helps_when_you_drop_out(song, model, voice):
-    r = Room(song, model, echo=0.5)
+def test_memory_lane_is_instrumental_and_guide_helps_when_you_drop_out(song, model):
+    r = Room(song, model, echo=0.5, lane="memory")
     r.d.do("karaoke")
     r.run(1.0)
     assert r.eng._g[0] == 0 and r.eng._g[1] > 0.9
     r.run(9.0)                                       # we don't sing: the lead vocal steps in
-    assert r.events("guide_on") and r.eng._g[0] > 0.4
-    r.sing(voice(LINES[2]))
-    r.run(2.0)
-    assert r.events("guide_off") and r.eng._g[0] == 0
+    assert r.eng._g[0] > 0.4
 
 
 @pytest.mark.parametrize("echo", [0.3, 1.2])

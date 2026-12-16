@@ -72,7 +72,10 @@ class Stage:
         """Called from the audio loop: only builds a small dict."""
         v = d.vad
         turn = "you" if not d.eng.playing else "track" if d.mode == "trade" else "both"
+        sung = d.mode == "karaoke" and d.eng.playing
         self.state = dict(
+            lane=d.coach.lane if d.mode == "karaoke" else "", lyrics=d.coach.lyrics(d.eng.pos) if sung else None,
+            guide=round(d.coach.gain, 2) if sung else 0,
             rec=recording,
             voice=round(max(0.0, min(1.0, (v.level - v.floor - 6) / 35)), 3) if v.speech and v.quiet < 20 else 0,
             hint=d.hint.text, kind=d.hint.level, streak=d.hint.streak, best=d.hint.best,
