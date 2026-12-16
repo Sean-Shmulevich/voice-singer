@@ -19,7 +19,10 @@ dev = [
     "pytest>=9.2.0",
 ]
 prepare = [
+    "audio-separator>=0.30",
+    "audioread>=3.1.0",
     "demucs>=4.0.1",
+    "onnxruntime>=1.32.0",
     "soundfile>=0.14.0",
     "stable-ts>=2.19.1",
 ]

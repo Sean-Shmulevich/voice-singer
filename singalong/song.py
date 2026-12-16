@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .harmony import analyse
+
 SR = 48_000
 
 
@@ -26,8 +28,12 @@ class Word:
 
 
 class Song:
-    def __init__(self, words: list[Word], vocals: np.ndarray, band: np.ndarray):
+    def __init__(self, words: list[Word], vocals: np.ndarray, band: np.ndarray,
+                 backing: np.ndarray | None = None, chords: dict | None = None):
         self.words, self.vocals, self.band = words, vocals, band
+        self.backing = backing                  # backing singers alone, if they were split out
+        self.lead = vocals if backing is None else vocals - backing
+        self.chords = chords or analyse(band)   # tuning, key and chords, for the harmonies
         n = words[-1].line + 1
         self.lines = [[i for i, w in enumerate(words) if w.line == k] for k in range(n)]
         self.first = [ix[0] for ix in self.lines]
@@ -38,8 +44,9 @@ class Song:
         data = json.loads((folder / "song.json").read_text())
         words = [Word(w["text"], norm(w["text"]), w["s"], w["e"], w["line"]) for w in data["words"]]
         voc, band = decode(folder / "vocals.wav"), decode(folder / "instrumental.wav")
-        n = min(len(voc), len(band))
-        return cls(words, voc[:n], band[:n])
+        back = decode(folder / "backing.wav") if (folder / "backing.wav").exists() else None
+        n = min(len(x) for x in (voc, band, back) if x is not None)
+        return cls(words, voc[:n], band[:n], None if back is None else back[:n], data.get("harmony"))
 
     def word_at(self, t: float) -> int:
         """Index of the word being sung at time t (or the last one started)."""

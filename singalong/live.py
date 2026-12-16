@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import queue
 import select
 import sys
@@ -9,7 +10,9 @@ import threading
 import time
 from pathlib import Path
 
-from .director import COMMANDS, Director
+import numpy as np
+
+from .director import Director
 from .ears import BLOCK, load_model
 from .engine import Engine
 from .song import SR, Song
@@ -17,7 +20,23 @@ from .song import SR, Song
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT = "life_is_a_highway"
 KEYS = {"n": "now_you", "y": "your_turn", "t": "trade", "w": "duet", "k": "karaoke",
-        "a": "acappella", "b": "full", "x": "auto", "0": "top", " ": "stop"}
+        "a": "acappella", "v": "noband", "b": "full", "x": "auto", "0": "top", " ": "stop",
+        "1": "singers_1", "2": "singers_2", "3": "singers_3", "4": "singers_4"}
+
+
+def hello(chords) -> np.ndarray:
+    """A soft strum of the song's home chord. It gives you your note, and lets the echo canceller learn
+    the room before anybody sings."""
+    t = np.arange(int(1.6 * SR)) / SR
+    y = np.zeros(len(t))
+    rng = np.random.default_rng(0)
+    root = 48 + chords.home[0] % 12
+    third = 3 if chords.home[0] >= 12 else 4
+    for i, k in enumerate((root, root + 7, root + 12, root + 12 + third, root + 19)):
+        f, s = 440 * 2 ** ((k + chords.tune - 69) / 12), t - i * 0.09
+        y += (s > 0) * np.exp(-2.5 * np.maximum(s, 0)) * sum(np.sin(2 * np.pi * f * h * s) / h for h in range(1, 12)) * 0.05
+        y += (s > 0) * np.exp(-9 * np.maximum(s, 0)) * rng.normal(0, 0.035, len(t))   # a brush: every pitch at once
+    return np.repeat((y * np.minimum(1, (t[-1] - t) / 0.3))[:, None], 2, 1)
 
 
 def keyboard(q: queue.Queue):
@@ -55,9 +74,13 @@ def main():
     ap = argparse.ArgumentParser(prog="singalong", description="Live sing-along with your own recording.")
     ap.add_argument("song", nargs="?", help=f"song name, or a folder made by singalong.prepare (default: {DEFAULT})")
     ap.add_argument("--list-songs", action="store_true", help="show the songs that are ready")
-    ap.add_argument("--mode", choices=["trade", "duet", "karaoke"], default="trade")
-    ap.add_argument("--style", choices=["auto", "full", "acappella"], default="auto",
-                    help="how it answers in trade mode (auto: a cappella now and then)")
+    ap.add_argument("--mode", choices=["trade", "duet", "karaoke", "acappella"], default="trade")
+    ap.add_argument("--singers", type=int, choices=[1, 2, 3, 4], default=3, help="a cappella: harmony singers beside you")
+    ap.add_argument("--style", choices=["auto", "full", "noband"], default="auto",
+                    help="how it answers in trade mode (auto: drops the band now and then)")
+    ap.add_argument("--hints", choices=["both", "letter", "off"], default="both",
+                    help="when you stall: first letter then the word, only ever the letter, or nothing")
+    ap.add_argument("--no-screen", action="store_true", help="don't open the stage in the browser")
     ap.add_argument("--no-aec", action="store_true", help="skip echo cancelling (headphones only)")
     ap.add_argument("--no-denoise", action="store_true", help="skip RNNoise")
     ap.add_argument("--balance", type=float, default=-3.0,
@@ -89,7 +112,7 @@ def main():
         sys.exit("No microphone found. Plug one in (or connect AirPods) and try again.")
 
     song = Song.load(a.song)
-    eng = Engine(song.vocals, song.band)
+    eng = Engine(song.lead, song.band, song.backing)
     frames: queue.Queue = queue.Queue()
     drops = [0]
 
@@ -106,19 +129,33 @@ def main():
     delay = a.delay / 1000 if a.delay is not None else sum(stream.latency)
     d = Director(song, eng, load_model(a.model), mode="trade", style=a.style, aec=not a.no_aec,
                  denoise=not a.no_denoise, balance=None if a.no_balance else a.balance,
-                 io_delay=delay, guide=not a.no_guide)
+                 io_delay=delay, guide=not a.no_guide, singers=a.singers, hints=a.hints)
     print(f"ready. audio delay {delay * 1000:.0f} ms. Sing a line from anywhere in the song.")
-    print("say: " + ", ".join(f'"{p}"' for p in ("now you", "sing it with me", "karaoke mode", "your turn",
-                                                  "no band", "with the band", "from the top", "stop the music")
-                              if p in d.commands))
-    print("keys: " + "  ".join(f"{'space' if k == ' ' else k}={v}" for k, v in KEYS.items()) + "  q=quit")
+    if a.mode == "acappella":
+        print("SPACE = next mix.   Or say: \"two singers\", \"backing singers\", \"everyone in\", \"just me\".   q = quit")
+    else:
+        print("say: " + ", ".join(f'"{p}"' for p in ("now you", "sing it with me", "karaoke mode", "your turn",
+                                                      "choir mode", "no band", "with the band", "from the top", "stop the music")
+                                  if p in d.commands))
+        print("keys: " + "  ".join(f"{'space' if k == ' ' else k}={v}" for k, v in KEYS.items()) + "  q=quit")
     if d.clashes:
         print("(in the lyric, so not usable as commands: " + ", ".join(d.clashes) + ")")
     sys.setswitchinterval(0.0005)  # let the audio thread in promptly
+    gc.collect()
+    gc.freeze()                    # and never stop it to re-scan everything loaded so far
     keys: queue.Queue = queue.Queue()
     restore = keyboard(keys) if sys.stdin.isatty() else lambda: None
+    stage = None
+    if not a.no_screen:
+        import webbrowser
+
+        from .stage import Stage
+        stage = Stage(keys, "".join(KEYS) + "q")
+        print(f"stage: {stage.url}")
+        webbrowser.open(stage.url)
     try:
         with stream:
+            eng.cue(hello(d.harm.chords))
             if a.mode != "trade":
                 d.do(a.mode)
             while True:
@@ -128,16 +165,22 @@ def main():
                     print("The audio stopped - was the mic or speaker unplugged?")
                     return
                 d.feed(mic, ref)
+                if stage and d.t % 3 == 0:
+                    stage.show(d)
                 while not keys.empty():
                     k = keys.get()
                     if k == "q":
                         return
-                    if k in KEYS:
+                    if k == " " and d.mode == "acappella":
+                        d.do("next_mix")
+                    elif k in KEYS:
                         d.do(KEYS[k])
     except KeyboardInterrupt:
         pass
     finally:
         restore()
+        if d.hint.best:
+            print(f"Best run: {d.hint.best} line{'s' * (d.hint.best != 1)} from memory.")
         if drops[0]:
             print(f"({drops[0]} audio glitches)")
 

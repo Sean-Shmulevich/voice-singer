@@ -51,7 +51,10 @@ class EchoCanceller:
         self.xold = np.zeros(B)
         self.pow = np.full(B + 1, 1e-3)
         self.seen = 0
+        self.trust = 1.0     # below 1 while we play live harmonies: they resemble your voice, and
+                             # learning from them would teach it to cancel YOU
         self.echo_pow = self.err_pow = self.ref_pow = 1e-9
+        self.ref_peak = 0.0
         self.gain = 0.0      # power gain from our output to the mic; 0 = none heard (headphones)
         self.residual = 0.0  # expected leftover echo power in this block
 
@@ -68,17 +71,20 @@ class EchoCanceller:
         self.echo_pow += 0.1 * (ey - self.echo_pow)
         self.err_pow += 0.1 * (ee - self.err_pow)
         self.ref_pow += 0.1 * (rp - self.ref_pow)
+        self.ref_peak = max(rp, 0.94 * self.ref_peak)    # what the room may still be ringing with
         if rp > 1e-7:
             self.seen += 1
             # Adapt hard at first, then only as much as the error looks like echo, not singing.
             mu = 0.5 if self.seen < 150 else 0.5 * min(1.0, 0.3 * self.echo_pow / (self.err_pow + 1e-12))
+            mu *= self.trust
             E = np.fft.rfft(np.concatenate([np.zeros(B), e]))
             g = np.fft.irfft(np.conj(self.X) * E * (mu / (self.pow + 1e-2)), axis=1)
             g[:, B:] = 0
             self.W += np.fft.rfft(g, axis=1)
-            if self.seen > 100:
+            # Only while it is really playing: in a pause the room's tail would look like huge gain.
+            if self.seen > 100 and self.trust > 0.5 and rp > 0.2 * self.ref_peak:
                 self.gain += 0.02 * (self.echo_pow / (self.ref_pow + 1e-12) - self.gain)
-        self.residual = 0.03 * ey
+        self.residual = max(0.03 * ey, 0.04 * self.gain * self.ref_peak)
         return e
 
 
@@ -150,6 +156,7 @@ class Ears:
         x = self.hp_mic(mic)
         if self.aec:
             x = self.aec(x, self.hp_ref(ref))
+        self.clean = x           # 48 kHz, undelayed: what the harmoniser sings from
         if self.dn:
             x = self.dn(x)
         return self.down(x)

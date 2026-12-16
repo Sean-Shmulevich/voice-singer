@@ -4,6 +4,7 @@ import numpy as np
 from singalong.director import Director
 from singalong.ears import BLOCK
 from singalong.engine import Engine
+from singalong.live import hello
 
 SR = 48000
 
@@ -19,10 +20,12 @@ def car_noise(n, seed=1):
 
 
 class Room:
-    def __init__(self, song, model, echo=0.0, noise=None, voice=0.1, seed=3, **kw):
-        self.eng = Engine(song.vocals, song.band)
+    def __init__(self, song, model, echo=0.0, noise=None, voice=0.1, seed=3, strum=False, **kw):
+        self.eng = Engine(song.lead, song.band, song.backing)
         self.lines = []
         self.d = Director(song, self.eng, model, say=self.lines.append, seed=seed, **kw)
+        if strum:
+            self.eng.cue(hello(self.d.harm.chords))
         self.noise = noise            # function(block index) -> noise rms
         self.hiss = np.random.default_rng(5)
         self.car = car_noise(SR * 20)

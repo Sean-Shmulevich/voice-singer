@@ -1,4 +1,4 @@
-"""One-off, offline: your recording -> stems + word timings. Everything stays in the song's folder.
+"""One-off, offline: your recording -> band, lead and backing stems, chords and word timings. Everything stays in the song's folder.
 
   uv run --group prepare python -m singalong.prepare songs/life_is_a_highway.mp3
   ... --lyrics words.txt     align your own text (one sung line per row) instead of transcribing
@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .harmony import analyse
 from .song import SR, decode, norm
 
 
@@ -29,6 +30,21 @@ def separate(src: Path, out: Path, model: str):
     made = tmp / model / src.stem
     shutil.move(made / "vocals.wav", out / "vocals.wav")
     shutil.move(made / "no_vocals.wav", out / "instrumental.wav")
+    shutil.rmtree(tmp)
+
+
+def split_singers(out: Path, model: str, cache: Path):
+    """Vocal stem -> backing.wav. The lead is simply the rest, so the two always add up exactly."""
+    if (out / "backing.wav").exists():
+        print("singers: already split")
+        return
+    print("singers: separating lead from backing...")
+    from audio_separator.separator import Separator
+    tmp = out / "singers"
+    sep = Separator(output_dir=str(tmp), model_file_dir=str(cache), log_level=30)
+    sep.load_model(model_filename=model)
+    sep.separate(str(out / "vocals.wav"), {"Vocals": "lead", "Instrumental": "backing"})
+    shutil.move(tmp / "backing.wav", out / "backing.wav")
     shutil.rmtree(tmp)
 
 
@@ -111,6 +127,8 @@ def main():
     ap.add_argument("--out", type=Path, help="default: a folder named after the recording, beside it")
     ap.add_argument("--whisper", default="large-v3-turbo")
     ap.add_argument("--demucs", default="htdemucs")
+    ap.add_argument("--singers-model", default="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
+    ap.add_argument("--again", action="store_true", help="redo the words even if they're already there")
     a = ap.parse_args()
     if not a.recording.exists():
         sys.exit(f"no such file: {a.recording}")
@@ -122,12 +140,19 @@ def main():
     out = a.out or a.recording.with_suffix("")
     out.mkdir(parents=True, exist_ok=True)
     separate(a.recording, out, a.demucs)
+    split_singers(out, a.singers_model, Path(__file__).resolve().parent.parent / "models" / "singers")
+    harmony = analyse(decode(out / "instrumental.wav"))
+    if (out / "song.json").exists() and not (a.lyrics or a.again):
+        data = json.loads((out / "song.json").read_text())   # keep the words, including hand edits
+        (out / "song.json").write_text(json.dumps({**data, "harmony": harmony}, indent=1))
+        print("done: kept the words already there")
+        return
     print("words: " + ("aligning your lyric..." if a.lyrics else "transcribing with word times..."))
     words = transcribe(out / "vocals.wav", a.lyrics, a.whisper)
     if not words:
         sys.exit("no words found")
     words = refine(words, decode(out / "vocals.wav"))
-    (out / "song.json").write_text(json.dumps({"words": words}, indent=1))
+    (out / "song.json").write_text(json.dumps({"words": words, "harmony": harmony}, indent=1))
     print(f"done: {len(words)} words in {words[-1]['line'] + 1} lines -> {out}/song.json")
 
 

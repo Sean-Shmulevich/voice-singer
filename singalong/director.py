@@ -8,6 +8,8 @@ import numpy as np
 
 from .ears import BLOCK, Ears, Recogniser, Vad
 from .engine import Engine
+from .harmony import Chords, Harmoniser
+from .hints import Prompter
 from .match import Matcher
 from .song import SR, Song
 
@@ -24,15 +26,26 @@ COMMANDS = {
     "sing it with me": "duet", "sing with me": "duet", "sing along with me": "duet",
     "karaoke mode": "karaoke", "just the band": "karaoke", "just the music": "karaoke",
     "just the instrumental": "karaoke",
-    "just the vocals": "acappella", "no band": "acappella", "without the band": "acappella",
+    "choir mode": "acappella", "harmonize with me": "acappella",
+    "just me": "solo", "backing singers": "backing", "everyone in": "everyone", "everybody in": "everyone",
+    "next mix": "next_mix", "one singer": "singers_1", "two singers": "singers_2",
+    "three singers": "singers_3", "four singers": "singers_4",
+    "just the vocals": "noband", "no band": "noband", "without the band": "noband",
     "bring back the band": "full", "with the band": "full", "mix it up": "auto",
     "from the top": "top", "start over": "top", "stop the music": "stop", "stop singing": "stop",
 }
 
 
+# The a cappella mixes, in the order the one button steps through them.
+#            lead, band, backing
+MIXES = {"solo": (0.0, 0.0, 0.0), "backing": (0.0, 0.0, 1.0), "everyone": (0.85, 0.0, 1.0)}
+MIX_NAMES = {"solo": "just you + your harmonies", "backing": "you + the backing singers",
+             "everyone": "everyone: lead, backing and you"}
+
+
 class Director:
     def __init__(self, song: Song, engine: Engine, model, *, mode="trade", style="auto", aec=True,
-                 denoise=True, balance: float | None = -3.0, io_delay=0.0, guide=True, say=print, seed=None):
+                 denoise=True, balance: float | None = -3.0, io_delay=0.0, guide=True, singers=3, hints="both", say=print, seed=None):
         self.song, self.eng, self.say = song, engine, say
         self.mode, self.style, self.guide = mode, style, guide
         self.io_delay = io_delay                       # speaker + mic latency, seconds
@@ -43,7 +56,11 @@ class Director:
         # A phrase that is also in the lyric can't be a command: singing it would trigger it.
         self.commands = {p: c for p, c in COMMANDS.items() if f" {p} " not in lyric}
         self.clashes = [p for p in COMMANDS if p not in self.commands]
-        vocab += list(self.commands)
+        # A second opinion that has never heard of commands: it settles 'singing or telling me something?'
+        self.witness = Recogniser(model, vocab)
+        self.saw: list[str] = []
+        self.keys = [w.key for w in song.words]
+        vocab = vocab + list(self.commands)
         self.rec = Recogniser(model, vocab)
         self.timer = Recogniser(model, vocab, timed=True)
         self.ears = Ears(aec, denoise)
@@ -51,6 +68,13 @@ class Director:
         self.my_pow = 0.0           # your voice at the mic, smoothed
         self.usual_pow = 0.0
         self.vad = Vad()
+        self.harm = Harmoniser(Chords(song.chords), singers)
+        self.mix = "solo"
+        self.hint = Prompter(song, hints)
+        self.turn_at = 0                  # block when it became your turn
+        self.handed = False               # we sang, and now it's your line
+        self.at_word: int | None = None   # last word you sang with nothing playing
+        self.place: tuple | None = None   # (block, song time): where you are when nothing is playing
         self.t = 0                  # blocks processed
         self.expect = 0             # next lyric word
         self.heard: list[str] = []  # this turn's words
@@ -60,6 +84,8 @@ class Director:
         self.peeked: tuple = ([], False)
         self.joined: list = []
         self.was_playing = False
+        self.taking_part = 1.0
+        self.hush = 0              # no harmonies before this block (the opening strum is still ringing)
         self.sang = (0, -1)         # word range of our last answer
         self.last_acappella = False
         self.you: deque = deque(maxlen=16)   # (when, song time - wall time) for words you sang
@@ -68,14 +94,35 @@ class Director:
         self.last_voice = -10_000
         self.vox_on = True
         self.cmd_until = 0
+        self.maybe: tuple = ("", 0)       # a command we think we hear, and since when
         self.pending: str | None = None   # what to do when playback reaches the line break
         self.log: list[tuple] = []        # (block, event, data): used by tests and --debug
 
     # ------------------------------------------------------------ per 10 ms
     def feed(self, mic: np.ndarray, ref: np.ndarray):
+        self._feed(mic, ref)
+        self.hint.update(self)
+
+    def next_word(self) -> int | None:
+        """The word you owe us when nothing is playing, if we know it."""
+        if self.mode == "trade":
+            return self.expect if self.handed else None
+        return None if self.at_word is None else self.at_word + 1
+
+    def _feed(self, mic: np.ndarray, ref: np.ndarray):
         self.t += 1
+        if self.ears.aec:
+            live = self.mode == "acappella" and self.harm.gain > 0.02
+            self.ears.aec.trust = (0.5 if self.eng.playing else 0.0) if live else 1.0
         x = self.ears(mic, ref)
         residual = self.ears.residual
+        if self.mode == "acappella" and self.ears.aec:
+            # Live harmonies could chase their own echo, so a voice has to stand clear of what we play.
+            a = self.ears.aec
+            # (The balance keeps the recorded singers ~3 dB under you, so this leaves you room.)
+            residual = max(residual, (0.15 if self.eng.playing else 0.08) * a.gain * a.ref_peak)
+            if self.eng.cueing:
+                self.hush = self.t + 30
         was = self.vad.speech
         loud = self.vad.feed(x, residual)
         if self.vad.speech and not was:
@@ -85,9 +132,14 @@ class Director:
             self.last_voice = self.t
             self.flushed = False
             self._balance(float(np.mean(x ** 2)))
+        if self.mode == "acappella":
+            self._harmonise()
         done = self.rec.feed(x)
         if done:
             self.heard += done
+        done = self.witness.feed(x)
+        if done:
+            self.saw += done
         words = self.heard + self.rec.partial
 
         if self._command(words):
@@ -105,12 +157,13 @@ class Director:
         else:
             if playing:
                 self._follow(x)
-            elif self.mode == "duet":
+            else:
                 self._join(words)
             if self.vad.speech and self.vad.quiet > HOLD_LOST:
                 self._forget()
         if not self.vad.speech and self.rec.n > 16000 * 2 and not self.rec.partial:
             self.rec.reset()  # don't drag silence around
+            self.witness.reset()
 
     def _balance(self, p: float):
         """Keep the recorded singer level with you. Nothing is calibrated by hand: the echo canceller
@@ -147,9 +200,11 @@ class Director:
             # Decision time: make it commit to everything it has heard (about 1 ms).
             self.flushed = True
             self.heard += self.rec.flush()
-            if self._command(self.heard):
+            self.saw += self.witness.flush()
+            if self._command(self.heard, final=True):
                 return
-            self.match = self.matcher.find(self.heard, self.expect)
+            a, b = (self.matcher.find(w, self.expect) for w in (self.heard, self.saw))
+            self.match = b if b and (a is None or b.score > a.score) else a
             if self.match and self.turn_in_song and self.sang[0] <= self.match.end <= self.sang[1]:
                 self._forget()  # that was our own line (or them singing along with it)
                 return
@@ -186,7 +241,7 @@ class Director:
             if song.words[song.first[line + 1]].s - song.words[stop_i].e < 1.5:
                 stop_i = song.last[line + 1]
         band = 1.0
-        if self.style == "acappella" or (self.style == "auto" and not self.last_acappella
+        if self.style == "noband" or (self.style == "auto" and not self.last_acappella
                                          and self.rng.random() < 0.4):
             band = 0.0
         self.last_acappella = band == 0.0
@@ -194,7 +249,11 @@ class Director:
         self.sang, self.expect = (i, stop_i), stop_i + 1
         self.log.append((self.t, "answer", (i, stop_i, wait)))
         tag = "a cappella" if band == 0 else "full band"
-        self.say(f"  ♪ [{tag}] {' '.join(w.text for w in song.words[i:stop_i + 1])}")
+        self.say(f"  ♪ {tag}")
+        if i == song.first[line]:
+            self.hint.sang_line()          # you got to the end of yours
+        else:
+            self.hint.helped = False
         self._forget()
 
     def _break_after(self, i: int) -> tuple[float, float]:
@@ -205,9 +264,10 @@ class Director:
         return stop, max(0.04, min(0.18, stop - e + 0.04))
 
     def _forget(self):
-        self.heard, self.match, self.flushed = [], None, False
+        self.heard, self.saw, self.match, self.flushed = [], [], None, False
         self.vad.speech, self.turn_in_song = False, False
         self.rec.reset()
+        self.witness.reset()
 
     def _song_paused(self):
         if self.pending == "trade":
@@ -217,30 +277,87 @@ class Director:
         self.you.clear()
         if self.eng.pos >= self.eng.n / SR - 0.1:
             self.expect = 0
+        self.turn_at = self.t
         if self.mode == "trade":
+            self.handed = True
             self.say("  your line...")
 
     # ------------------------------------------------------------ singing together
+    def _harmonise(self):
+        """Your voice in, the group out. Runs every block, before anything that has to think."""
+        v, song = self.vad, self.song
+        active = v.speech and v.quiet < 8 and self.t > self.hush
+        where = None
+        if self.eng.playing:
+            where = self.eng.pos
+        elif self.place and self.t - self.last_voice < 400:
+            where = self.place[1] + (self.t - self.place[0]) / 100
+        echo = self.ears.aec.gain if self.ears.aec else 0.0
+        self.harm.max_gain = min(8.0, 1.5 / np.sqrt(echo)) if echo > 1e-5 else 8.0   # can't howl
+        out = self.harm(self.ears.clean, active, where)
+        # Sit the group at the recorded singers' level, which is already balanced against you.
+        level = float(np.clip(self.eng._lv[0] * np.sqrt(self.eng.vocal_pow) / 0.1, 0.3, 2.0))
+        self.eng.choir.append(out * level)
+
+        if self.eng.playing and self.eng.stop_at is None:
+            # How much of the recent lyric did you actually sing? Judged only where there are words, so an
+            # instrumental gap is fine, and over a few seconds, so one cough or blip changes nothing.
+            w = song.words[song.word_at(self.eng.pos)]
+            if w.s <= self.eng.pos <= w.e + 0.1:
+                self.taking_part += 0.004 * (active - self.taking_part)
+            if self.taking_part < 0.15:       # a couple of lines without you: they stop too
+                self.eng.halt(0.8)
+                self.say("  (waiting for you - just start singing)")
+
+    def _set_mix(self, mix: str):
+        self.mix = mix
+        gains = MIXES[mix]
+        self.say(f"  ◉ {MIX_NAMES[mix]}, {self.harm.n} harmony singer{'s' * (self.harm.n != 1)}")
+        if self.eng.playing:
+            if mix == "solo":
+                self.place = (self.t, self.eng.pos)
+                self.eng.halt(0.8)
+            else:
+                self.eng.set_stop(None)
+                self.eng.fade_to(*gains[:2], 0.8, gains[2])    # a DJ's slow fader, not a switch
+        elif mix != "solo" and self.place and self.t - self.last_voice < 150:
+            self._start_together(self.place[1] + (self.t - self.place[0]) / 100 + self.io_delay)
+
     def _join(self, words: list[str]):
-        """Duet, nothing playing yet: as soon as we know where you are, come in beside you."""
-        if len(words) < 3 or words == self.joined:
+        """Nothing playing yet: as soon as we know where you are, come in beside you."""
+        solo = self.mode == "acappella" and self.mix == "solo"
+        known = solo and self.at_word is not None    # carrying on: a word or two is enough to follow you
+        if words == self.joined or len(words) < (1 if known else 3):
             return
+        if known:
+            self.expect = max(0, self.at_word + 2 - len(words))
         self.joined = list(words)
         m = self.matcher.find(words, self.expect)
-        if m and m.n >= 3:
-            at = self.song.words[m.end].e + PARTIAL_LAG + self.io_delay
-            self._start_together(at)
+        if m and (m.n >= 3 or (known and 0 <= m.end - self.at_word <= 4)):
+            at = self.song.words[m.end].e + PARTIAL_LAG
+            self.place = (self.t, at)
+            if solo and m.end != self.at_word:
+                w = self.song.words
+                if self._ends_line(m.end) and (self.at_word is None or w[self.at_word].line <= w[m.end].line):
+                    self.hint.sang_line()
+                self.at_word = m.end
+            if self.mode != "acappella" or self.mix != "solo":
+                self._start_together(at + self.io_delay)
 
     def _start_together(self, at: float):
         karaoke = self.mode == "karaoke"
         self.vox_on = not karaoke
-        self.eng.play(at, 0.0 if karaoke else 0.9, 1.0)
+        lead, band, back = (MIXES[self.mix] if self.mode == "acappella" else
+                            (0.0, 1.0, 0.0) if karaoke else (0.9, 1.0, 0.9))
+        self.eng.play(at, lead, band, back=back)
+        if self.mode == "acappella":
+            self.eng.fade_to(lead, band, 0.4, back)   # ease in under you
+        self.taking_part = 1.0
         self.was_playing = True
         self.last_voice = self.t
         self._restart_timer()
         self.you.clear()
         self.log.append((self.t, "together", at))
-        self.shown = -1
 
     def _restart_timer(self):
         # Vosk's word times count all audio it was ever fed, straight through resets.
@@ -252,11 +369,6 @@ class Director:
         cur = self.song.word_at(pos)
         line = self.song.words[cur].line
         self.expect = cur
-        # Show each line slightly ahead of time.
-        ahead = self.song.words[self.song.word_at(pos + 0.6)].line
-        if ahead != getattr(self, "shown", -1):
-            self.shown = ahead
-            self.say(f"  {'🎤' if self.mode == 'karaoke' else '♫'} {self.song.line_text(ahead)}")
 
         done = self.timer.feed(x)
         self.timer_fed += 1
@@ -329,14 +441,39 @@ class Director:
         self.eng.rate += float(np.clip(want - self.eng.rate, -0.02, 0.02))
 
     # ------------------------------------------------------------ spoken (or typed) commands
-    def _command(self, words: list[str]) -> bool:
+    def _is_lyric(self, words: list[str], phrase: str) -> bool:
+        """Did the words we took for a command fit the song instead, as consecutive lyric words?"""
+        saw = [w for w in self.saw + self.witness.partial]
+        before = len(" ".join(words).rsplit(phrase, 1)[0].split())
+        if not before:
+            m = self.matcher.find(saw, self.expect)
+            return bool(m and m.n >= 2)
+        # Sung words, then 'the command': only if the lyric really carries on through it.
+        run = saw[-3:]
+        return (len(saw) > before and len(run) >= 2
+                and any(self.keys[i:i + len(run)] == run for i in range(len(self.keys) - len(run) + 1)))
+
+    def _command(self, words: list[str], final=False) -> bool:
         if self.t < self.cmd_until or len(words) < 2:
             return False
+        if self.eng.playing and self.ears.aec and self.ears.aec.seen < 150:
+            return False      # can't yet tell your voice from our own coming back off the walls
         tail = " " + " ".join(words[-6:]) + " "
         for phrase in sorted(self.commands, key=len, reverse=True):
             if f" {phrase} " in tail:
+                # The recogniser changes its mind mid-word, above all in noise: act once it has settled.
+                if phrase != self.maybe[0]:
+                    self.maybe = (phrase, self.t)
+                # Straight after other words, with no pause, it is more likely singing: wait for the evidence.
+                mid_flow = bool(" ".join(words).rsplit(phrase, 1)[0].strip())
+                if self.t - self.maybe[1] < (50 if mid_flow else 15) and not final:
+                    return False
+                if self._is_lyric(words, phrase):
+                    return False
+                self.maybe = ("", 0)
                 self.do(self.commands[phrase])
                 return True
+        self.maybe = ("", 0)
         return False
 
     def do(self, cmd: str):
@@ -349,6 +486,8 @@ class Director:
             if self.mode == "karaoke":
                 self.vox_on = False
                 eng.fade_to(0.0, 1.0, 0.3)
+            elif self.mode == "acappella":
+                self._set_mix("solo")
             elif eng.playing:
                 # Leave at the line break, not mid-phrase.
                 cur = song.word_at(eng.pos + 0.05)
@@ -383,16 +522,28 @@ class Director:
                 # A run-up so you can come in together: none of the previous line's words.
                 self._start_together(max(0.0, first - (3.0 if cmd == "karaoke" else 1.5)))
                 self.vox_on = cmd == "duet"
-        elif cmd in ("acappella", "full", "auto"):
+        elif cmd == "acappella" or cmd in MIXES or cmd == "next_mix" or cmd.startswith("singers_"):
+            if cmd.startswith("singers_"):
+                self.harm.n = int(cmd[-1])
+            mixes = [m for m in MIXES if m != "backing" or song.backing is not None]
+            if cmd == "backing" and cmd not in mixes:
+                self.say("  (backing singers aren't split out for this song yet: run prepare again)")
+                cmd = "everyone"
+            if cmd == "next_mix" and self.mode == "acappella":
+                cmd = mixes[(mixes.index(self.mix) + 1) % len(mixes)]
+            self.mode, self.pending = "acappella", None
+            self._set_mix(cmd if cmd in MIXES else self.mix)
+        elif cmd in ("noband", "full", "auto"):
             self.style = cmd
-            if eng.playing and self.mode != "karaoke":
-                eng.fade_to(1.0, 0.0 if cmd == "acappella" else 1.0, 0.15)
+            if eng.playing and self.mode in ("trade", "duet"):
+                eng.fade_to(1.0, 0.0 if cmd == "noband" else 1.0, 0.15)
         elif cmd == "top":
-            self.expect = 0
-            if self.mode == "trade":
+            self.expect, self.place, self.at_word = 0, None, None
+            if self.mode == "trade" or (self.mode == "acappella" and self.mix == "solo"):
                 eng.halt(0.1)
             else:
                 self._start_together(max(0.0, song.words[0].s - 3.0))
         elif cmd == "stop":
             eng.halt(0.25)
-            self.mode, self.pending = "trade", None
+            self.pending = None
+            self.mode = "acappella" if self.mode == "acappella" else "trade"

@@ -1,33 +1,46 @@
 # voice-singer
 
-A live sing-along with your own recording. Sing a line and it picks up from your next word, finishes the
-line and hands back. Everything runs locally; there is no LLM, just rules.
+A live sing-along with your own recording. It follows you through the song, sings with you, and can turn your
+voice into a small harmony group. Everything runs on your Mac; there is no LLM, just rules.
 
 No song, stems or lyrics are included: bring your own copy of a recording. Git ignores audio and lyric files.
 
-## Set up
+## Start
 
-Needs macOS on Apple silicon (the only place it has been tested), [uv](https://docs.astral.sh/uv/) and ffmpeg.
-Built and tested in simulation; real singing is still to be tried.
+1. Put a song in the `songs` folder, for example `songs/happy_together.mp3`.
+2. Double-click `Sing.command`.
+3. Sing.
 
-    sh scripts/get-model.sh
-    uv run --group prepare python -m singalong.prepare songs/life_is_a_highway.mp3
+The first time, it gets each song ready, which takes several minutes and downloads about 3 GB of models.
+Needs a mic, macOS on Apple silicon (the only place it has been tested), [uv](https://docs.astral.sh/uv/) and
+ffmpeg. Headphones sound best; speakers work too. Built and tested in simulation; real singing is still to be tried.
 
-Then the same for any other song, for example "Happy Together" by The Turtles:
+## A cappella
 
-    uv run --group prepare python -m singalong.prepare songs/happy_together.mp3
+There is no band. Your voice comes back as one to four harmony singers, in the song's own chords.
 
-Preparing splits the recording into vocal and instrumental stems (Demucs) and times every word (Whisper).
-It runs once per song. If words come out wrong, put your own text in a file, one sung line per row, and add
-`--lyrics that-file.txt`. You can also edit `song.json` by hand.
+**Space bar** (or a click) fades to the next mix:
 
-## Sing
+1. **Just you** and your harmonies
+2. **You and the backing singers** from the record
+3. **Everyone**: lead, backing and you
 
-    uv run python -m singalong                 # trade lines
-    uv run python -m singalong happy_together  # pick a song by name ("happy" is enough)
-    uv run python -m singalong --list-songs    # what's ready
-    uv run python -m singalong --mode duet     # together, following your pace
-    uv run python -m singalong --mode karaoke  # instrumental; the lead vocal helps if you drop out
+Or use no buttons at all: start singing and the others find you. Stop for a couple of lines and they wait.
+Say "two singers", "four singers", "backing singers", "everyone in" or "just me" to change things.
+
+## The screen is a memory game
+
+It shows no words while you're on it, only your voice moving, with a line for each harmony singer. Stall, and the
+next word's first letter appears. Still stuck, and you get that one word. Each line you sing from memory adds a
+ring of light; needing a whole word lets them go. `--hints letter` never gives the word; `--hints off` gives nothing.
+
+## Other ways to sing
+
+    uv run python -m singalong happy              # take turns: it picks up from your next word
+    uv run python -m singalong happy --mode duet      # together, following your pace
+    uv run python -m singalong happy --mode karaoke   # the band only; the lead helps if you drop out
+    uv run python -m singalong happy --mode acappella --singers 4
+    uv run python -m singalong --list-songs
 
 | Say (or press) | What happens |
 | --- | --- |
@@ -35,24 +48,36 @@ It runs once per song. If words come out wrong, put your own text in a file, one
 | "your turn" (y) | it sings the next line |
 | "sing it with me" (w) | duet |
 | "karaoke mode", "just the band" (k) | karaoke |
-| "no band" (a), "with the band" (b), "mix it up" (x) | a cappella, full band, a mix of both |
-| "from the top" (0), "stop the music" (space) | |
+| "choir mode", "harmonize with me" (a) | a cappella |
+| "two singers" and so on (1-4) | how many harmony singers |
+| "no band" (v), "with the band" (b), "mix it up" (x) | how it sounds when taking turns |
+| "from the top" (0), "stop the music" | |
 
 A phrase that is also in the lyric is switched off as a command; startup lists any.
 
-Useful flags: `--balance -3` (recorded singer relative to you, in dB), `--delay MS` (if a duet feels
-consistently early or late), `--no-guide`, `--no-aec`, `--no-denoise`, `--list-devices`, `--input N`.
-Bluetooth adds its own delay of a tenth of a second or more; wired is tighter.
+Other flags: `--balance -3` (recorded singer relative to you, in dB), `--delay MS` (if a duet feels
+consistently early or late), `--no-guide`, `--no-screen`, `--no-aec`, `--no-denoise`, `--list-devices`,
+`--input N`. Bluetooth adds a tenth of a second or more; wired is tighter.
+
+## Preparing a song by hand
+
+    sh scripts/get-model.sh
+    uv run --group prepare python -m singalong.prepare songs/happy_together.mp3
+
+This splits the recording into band, lead and backing (Demucs, then a karaoke model), finds its key and chords, and
+times every word (Whisper). If words come out wrong, put your own text in a file, one sung line per row, and add
+`--lyrics that-file.txt`, or edit `song.json`. Running it again keeps the words; `--again` redoes them.
 
 ## How it works
 
-mic → high-pass → echo canceller (knows what we play) → RNNoise (blended in as noise rises) → voice activity
-and a Vosk recogniser limited to the lyric's words → fuzzy match → engine with both stems in memory.
+mic → high-pass → echo canceller (knows what we play) → RNNoise (blended in as noise rises) → voice activity and
+a Vosk recogniser limited to the lyric's words and the commands. A second one that only knows the lyric decides
+whether you were singing or giving a command.
 
 - `ears.py` listening, `match.py` where you are, `director.py` who sings, `engine.py` playback and speed
-- Waits 120 ms after a finished line, 260 ms mid-line (a breath), a little longer in noise: constants at the
-  top of `director.py`.
-- `uv run pytest` sings to it in a simulated room, with an original test song.
+- `harmony.py` the song's chords and the live harmony singers (pitch-synchronous overlap-add)
+- `hints.py` the memory game, `stage.py` and `stage.html` the screen (served to this computer only)
+- `uv run pytest` sings to it in a simulated room, with an original test song
 
 `singer.py` is the first, simple version that plays clips when you stop talking.
 

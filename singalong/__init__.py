@@ -1,1 +1,1 @@
-"""Live sing-along: trade lines, duet, or karaoke with your own recording."""
+"""Live sing-along: trade lines, duet, karaoke or a cappella with your own recording."""
