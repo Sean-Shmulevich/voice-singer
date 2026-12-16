@@ -15,6 +15,7 @@ from .engine import Engine
 from .song import SR, Song
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT = "life_is_a_highway"
 KEYS = {"n": "now_you", "y": "your_turn", "t": "trade", "w": "duet", "k": "karaoke",
         "a": "acappella", "b": "full", "x": "auto", "0": "top", " ": "stop"}
 
@@ -34,10 +35,26 @@ def keyboard(q: queue.Queue):
     return lambda: termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
+def find_song(name: str | None) -> Path:
+    """A folder, or a song's name, loosely: 'happy', 'Happy Together', 'happy_together'."""
+    if name and Path(name).is_dir():
+        return Path(name)
+    songs = ROOT / "songs"
+    ready = sorted(p.parent for p in songs.glob("*/song.json"))
+    slug = lambda s: "_".join(s.lower().replace("-", " ").replace("_", " ").split())
+    if name is None:
+        return songs / DEFAULT
+    want = slug(name)
+    hits = [p for p in ready if slug(p.name) == want] or [p for p in ready if want in slug(p.name)]
+    if len(hits) > 1:
+        sys.exit(f"'{name}' could be: " + ", ".join(p.name for p in hits))
+    return hits[0] if hits else songs / want
+
+
 def main():
     ap = argparse.ArgumentParser(prog="singalong", description="Live sing-along with your own recording.")
-    ap.add_argument("song", nargs="?", type=Path, default=ROOT / "songs" / "life_is_a_highway",
-                    help="folder made by singalong.prepare")
+    ap.add_argument("song", nargs="?", help=f"song name, or a folder made by singalong.prepare (default: {DEFAULT})")
+    ap.add_argument("--list-songs", action="store_true", help="show the songs that are ready")
     ap.add_argument("--mode", choices=["trade", "duet", "karaoke"], default="trade")
     ap.add_argument("--style", choices=["auto", "full", "acappella"], default="auto",
                     help="how it answers in trade mode (auto: a cappella now and then)")
@@ -54,12 +71,18 @@ def main():
     ap.add_argument("--list-devices", action="store_true")
     a = ap.parse_args()
 
+    if a.list_songs:
+        print("\n".join(sorted(p.parent.name for p in (ROOT / "songs").glob("*/song.json"))) or "none prepared yet")
+        return
+    a.song = find_song(a.song)
+
     import sounddevice as sd
     if a.list_devices:
         print(sd.query_devices())
         return
     if not (a.song / "song.json").exists():
-        sys.exit(f"{a.song} isn't prepared yet. Run:\n  uv run --group prepare python -m singalong.prepare YOUR_RECORDING")
+        sys.exit(f"{a.song.name} isn't prepared yet. Put your copy at songs/{a.song.name}.mp3 and run:\n"
+                 f"  uv run --group prepare python -m singalong.prepare songs/{a.song.name}.mp3")
     if not a.model.exists():
         sys.exit(f"speech model missing: {a.model}\n  run scripts/get-model.sh")
     if not any(d["max_input_channels"] for d in sd.query_devices()):

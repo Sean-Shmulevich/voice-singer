@@ -13,6 +13,10 @@ Built and tested in simulation; real singing is still to be tried.
     sh scripts/get-model.sh
     uv run --group prepare python -m singalong.prepare songs/life_is_a_highway.mp3
 
+Then the same for any other song, for example "Happy Together" by The Turtles:
+
+    uv run --group prepare python -m singalong.prepare songs/happy_together.mp3
+
 Preparing splits the recording into vocal and instrumental stems (Demucs) and times every word (Whisper).
 It runs once per song. If words come out wrong, put your own text in a file, one sung line per row, and add
 `--lyrics that-file.txt`. You can also edit `song.json` by hand.
@@ -20,6 +24,8 @@ It runs once per song. If words come out wrong, put your own text in a file, one
 ## Sing
 
     uv run python -m singalong                 # trade lines
+    uv run python -m singalong happy_together  # pick a song by name ("happy" is enough)
+    uv run python -m singalong --list-songs    # what's ready
     uv run python -m singalong --mode duet     # together, following your pace
     uv run python -m singalong --mode karaoke  # instrumental; the lead vocal helps if you drop out
 
