@@ -6,11 +6,12 @@ import pytest
 
 from make_song import LINES, STEP
 from sim import SR, Room
+from sung_voice import sung
 
 CHAT = "did you remember to buy some milk and bread yesterday"
 
 
-def karaoke(song, model, voice, script, lane="gentle", pace=1.0, echo=0.5, **kw):
+def karaoke(song, model, voice, script, lane="gentle", pace=1.0, echo=0.5, sing_chat=False, **kw):
     """script: {line number: words to sing there}. Returns the room and one row per 0.1 s."""
     r = Room(song, model, echo=echo, strum=True, lane=lane, **kw)
     r.d.do("karaoke")
@@ -18,7 +19,7 @@ def karaoke(song, model, voice, script, lane="gentle", pace=1.0, echo=0.5, **kw)
     n = max(script) + 1
     track = np.zeros(int((n + 1) * STEP * SR))
     for k, text in script.items():
-        x = voice(text)
+        x = sung(voice(text), 1.0) if text == CHAT and sing_chat else voice(text)
         a = int(k * STEP / pace * SR)
         track[a:a + len(x)] = x
     r.sing(track)
@@ -56,7 +57,7 @@ def test_help_comes_back_when_you_stop_and_when_you_get_it_wrong(song, model, vo
     rows = follow(r, 7)
     assert at(rows, 4.9)[1] < 0.25 and at(rows, 5.6)[1] > 0.5
     wrong = {**base, 5: CHAT, 6: CHAT, 7: CHAT}        # still singing, but not the words
-    r = karaoke(song, model, voice, wrong)
+    r = karaoke(song, model, voice, wrong, sing_chat=True)
     rows = follow(r, 8)
     print("\nwrong words from line 5:", [round(float(at(rows, k)[1]), 2) for k in range(4, 8)])
     assert at(rows, 7)[1] > 0.4                        # within two lines

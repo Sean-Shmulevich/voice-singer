@@ -6,12 +6,13 @@ from collections import deque
 
 import numpy as np
 
+from .attention import LATE, Attention
 from .coach import LANES, NAMES, Coach
 from .ears import BLOCK, Ears, Recogniser, Vad
 from .engine import Engine
 from .harmony import Chords, Harmoniser
 from .hints import Prompter
-from .match import Matcher
+from .match import Matcher, similar
 from .song import SR, Song
 
 FLUSH = 10          # quiet blocks before asking the recogniser what it has (100 ms)
@@ -35,6 +36,7 @@ COMMANDS = {
     "bring back the band": "full", "with the band": "full", "mix it up": "auto",
     "show the words": "lane_gentle", "fade the words": "lane_letgo", "let me jump in": "lane_jump",
     "hide the words": "lane_memory",
+    "keep going": "resume", "where were we": "resume",
     "from the top": "top", "start over": "top", "stop the music": "stop", "stop singing": "stop",
 }
 
@@ -75,6 +77,9 @@ class Director:
         self.mix = "solo"
         self.hint = Prompter(song, hints)
         self.coach = Coach(song, lane, guide)
+        self.focus = Attention()          # singing, or talking to somebody?
+        self.paused: dict | None = None   # you started talking: where to pick up again
+        self.before = None                # how well you knew it when you last sang
         self.turn_at = 0                  # block when it became your turn
         self.handed = False               # we sang, and now it's your line
         self.at_word: int | None = None   # last word you sang with nothing playing
@@ -139,6 +144,8 @@ class Director:
             self.last_voice = self.t
             self.flushed = False
             self._balance(float(np.mean(x ** 2)))
+        if self.eng.playing and self.mode != "trade":
+            self.focus.feed(self.t, x, bool(loud and self.vad.speech))
         if self.mode == "acappella":
             self._harmonise()
         done = self.rec.feed(x)
@@ -164,6 +171,11 @@ class Director:
         else:
             if playing:
                 self._follow(x)
+                if not self.paused and self.eng.stop_at is None and self.focus.talking():
+                    self._pause()
+                    return
+            elif self.paused:
+                self._come_back()
             else:
                 self._join(words)
             if self.vad.speech and self.vad.quiet > HOLD_LOST:
@@ -285,6 +297,8 @@ class Director:
         self.you.clear()
         if self.eng.pos >= self.eng.n / SR - 0.1:
             self.expect = 0
+        if self.paused:
+            self.expect = self.paused["word"]
         self.turn_at = self.t
         if self.mode == "trade":
             self.handed = True
@@ -294,7 +308,7 @@ class Director:
     def _harmonise(self):
         """Your voice in, the group out. Runs every block, before anything that has to think."""
         v, song = self.vad, self.song
-        active = v.speech and v.quiet < 8 and self.t > self.hush
+        active = v.speech and v.quiet < 8 and self.t > self.hush and not self.paused
         where = None
         if self.eng.playing:
             where = self.eng.pos
@@ -353,10 +367,61 @@ class Director:
             if self.mode != "acappella" or self.mix != "solo":
                 self._start_together(at + self.io_delay)
 
-    def _start_together(self, at: float):
+    # ------------------------------------------------------------ you stopped to talk
+    def _song_time(self, t: int) -> float:
+        """Where the song was, to your ears, at block t."""
+        at = self.eng.pos_at((t * BLOCK / SR - self.io_delay) * SR)
+        return self.eng.pos if at is None else at
+
+    def _pause(self):
+        """You're talking, not singing: stop, and remember the place you stopped singing."""
+        f, w = self.focus, self.song.words
+        end, began = f.stopped_at(), f.began()
+        sang_to = f.hit[1]
+        if (began - end) < 400:
+            i = max(sang_to, min(sang_to + 4, self.song.word_at(self._song_time(end) - 0.1))) + 1
+            help_ = self.before
+        else:
+            # You had been letting the song play: pick up from where the talking began.
+            i, help_ = self.song.word_at(self._song_time(began)), None
+        i = min(i, len(w) - 1)
+        self.paused = dict(word=i, help=help_ or self.coach.state())
+        self.eng.halt(0.5)
+        self._forget()
+        self.log.append((self.t, "paused", dict(word=i, song=w[i].s, talking=round((self.t - began) / 100, 2))))
+        self.say("  (paused - sing on from where you were, or say \"keep going\")")
+
+    def _come_back(self):
+        """Paused: three of the song's words in a row-ish, around the place you left, and we're off again.
+        Anywhere else in the song takes four, because a conversation goes on for a long time."""
+        stop, w = self.paused["word"], self.song.words
+        near = range(max(0, self.song.first[w[max(0, stop - 1)].line]), min(len(w), stop + 9))
+        for words in (self.saw + self.witness.partial, self.heard + self.rec.partial):
+            tail = words[-5:][::-1]
+            for j in sorted(range(len(w)), key=lambda j: (j not in near, abs(j - stop))):
+                if not tail or similar(tail[0], self.keys[j]) < 1:
+                    continue
+                span = 4 if j in near else 5
+                hit = sum(similar(a, self.keys[j - k]) == 1 for k, a in enumerate(tail[:span]) if j >= k)
+                if hit >= span - 1:
+                    self.log.append((self.t, "placed", (max(0, j - hit + 1), j)))
+                    self._resume(w[j].e + PARTIAL_LAG + self.io_delay, j)
+                    return
+
+    def _resume(self, at: float, word: int):
+        was = self.paused
+        self.log.append((self.t, "resumed", dict(word=word, song=round(at, 2))))
+        self._start_together(at, was["help"])
+
+    def _start_together(self, at: float, help_: tuple | None = None):
         karaoke = self.mode == "karaoke"
-        if karaoke:
+        if karaoke and help_:
+            self.coach.carry_on(at, help_)
+        else:
             self.coach.restart(at)
+        self.before = None
+        self.paused = None
+        self.focus.reset()
         self.vox_on = not karaoke
         lead, band, back = (MIXES[self.mix] if self.mode == "acappella" else
                             (self.coach.gain, 1.0, self.coach.gain) if karaoke else (0.9, 1.0, 0.9))
@@ -391,8 +456,17 @@ class Director:
             self._restart_timer()
         self._steer()
 
+        if self.vad.speech and self.vad.quiet < 10:
+            for j in self.coach.listen(self.saw + self.witness.partial, pos):
+                self._sang(j, self.t - LATE)
         if self.mode == "karaoke":
             self.coach.update(self)
+
+    def _sang(self, j: int, t: int):
+        """Word j of the song, sung in its place, at about block t."""
+        self.log.append((self.t, "heard", j))
+        self.focus.sang(min(t, self.t), j)
+        self.before = self.coach.state()
 
     def _measure(self, words: list, new_from: int):
         """Compare when you sang each word with when the song did."""
@@ -418,8 +492,8 @@ class Director:
                     best = (rank, err, j)
             if best and abs(best[1]) < 1.5:
                 self.you.append((when, at + best[1] - when))
-                if self.mode == "karaoke" and self.vad.speech and self.coach.hear(best[2], self.eng.pos):
-                    self.log.append((self.t, "heard", best[2]))
+                if self.vad.speech and self.coach.hear(best[2], self.eng.pos):
+                    self._sang(best[2], int((when + self.song.words[best[2]].e - self.song.words[best[2]].s) * 100))
                 self.log.append((self.t, "err", best[1]))
                 self.log.append((self.t, "word", dict(word=best[2], t=round(when - BLOCK / SR, 2), late=round(-best[1], 3))))
 
@@ -488,6 +562,13 @@ class Director:
         self.say(f"  » {cmd.replace('_', ' ')}")
         self.cmd_until = self.t + 60
         self._forget()
+        if cmd == "resume":
+            if self.paused:
+                i = self.paused["word"]
+                self._resume(max(0.0, song.words[i].s - 2.5), i)       # a short run-up to the very word
+            return
+        if cmd in ("stop", "top", "trade", "now_you", "your_turn"):
+            self.paused = None
         if cmd == "now_you":
             if self.mode == "karaoke":
                 self.coach.know, self.coach.holder = 1.0, "you"   # it fades itself out

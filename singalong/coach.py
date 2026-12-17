@@ -46,6 +46,15 @@ class Coach:
             self.words = 0.0 if self.lane == "memory" else 1.0
             self.lost = False
 
+    def state(self) -> tuple:
+        return self.know, self.holder, self.gain, self.words
+
+    def carry_on(self, pos: float, state: tuple):
+        """Back after an interruption: as well as they knew it before."""
+        self.restart(pos, keep=True)
+        self.know, self.holder, self.gain, self.words = state
+        self.lost = False
+
     @property
     def wants_guide(self) -> bool:
         return self.guide or self.lane == "jump"       # without a guide there is nobody to jump in on
@@ -92,9 +101,6 @@ class Coach:
         v = self.voiced.setdefault(now, [0, 0])
         v[0] += singing
         v[1] += 1
-        if singing:
-            for j in self.listen(d.saw + d.witness.partial, pos):
-                d.log.append((d.t, "heard", j))
         inside = w[now].s <= pos <= w[now].e + 0.1
         if d.vad.speech and d.vad.quiet < 10:
             self.quiet = 0.0

@@ -12,6 +12,8 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
+from .takes import talking
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -31,6 +33,8 @@ def measure(take: Path, songs: Path) -> dict[str, dict]:
         except ValueError:
             continue                       # the last line of a session that was cut off
         (events if "event" in e else rows).append(e)
+    talk = talking(events)
+    rows = [r for r in rows if not any(a <= r["t"] <= b for a, b in talk)]
     playing = [r for r in rows if r["song"] is not None and r["mode"].startswith("karaoke:")]
     lane_at = [(r["t"], r["mode"][8:]) for r in playing]
     heard = defaultdict(list)

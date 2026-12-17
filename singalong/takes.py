@@ -16,6 +16,7 @@ import queue
 import shutil
 import subprocess
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +25,7 @@ import numpy as np
 from .song import SR
 
 BLOCK_S = 0.01
+HELD = 300
 KEEP_FREE = 1_000_000_000     # never fill the disk: stop recording with 1 GB left
 
 
@@ -44,6 +46,7 @@ class Take:
         self.t0 = d.t
         self.strum = 0
         self.failed: str | None = None
+        self.held: deque = deque()        # the last 3 s of a pause, kept only if it turns into singing
         self.q: queue.Queue = queue.Queue()
         self.enc = [self._encoder(f) for f in ("voice.flac", "mic.flac")]
         self.lines = open(self.dir / "timeline.jsonl", "w")
@@ -79,7 +82,15 @@ class Take:
             self.rows.append(row)
             text.append(row)
         if not self.failed:
-            self.q.put((np.asarray(d.ears.clean), mic, text))
+            self.held.append((np.asarray(d.ears.clean), mic, text))
+            # Paused means they are talking to somebody, and that is none of our business: write silence.
+            # The last 3 s wait, because the words that bring the song back are in there.
+            while self.held and (not d.paused or len(self.held) > HELD):
+                self._put(self.held.popleft(), quiet=bool(d.paused))
+
+    def _put(self, item, quiet=False):
+        voice, mic, text = item
+        self.q.put((np.zeros(len(voice)), np.zeros(len(mic)), text) if quiet else item)
 
     def _singing(self) -> bool:
         if self.d.eng.cueing:
@@ -108,6 +119,8 @@ class Take:
 
     def close(self) -> dict | None:
         """Finish the files. Returns the summary, or None if nobody sang (nothing is kept)."""
+        while self.held:
+            self._put(self.held.popleft(), quiet=True)
         self.q.put(None)
         self.thread.join(20)
         for p in self.enc:
@@ -140,8 +153,9 @@ def sung_parts(rows: list[dict], events: list[dict], song, io=0.0) -> list[dict]
     'how' says where the song place came from: 'playing' (the music was running), 'matched' (nothing was playing,
     so the words placed it), or 'unknown' (talking, or words it couldn't place)."""
     runs: list[list[dict]] = []
+    talk = talking(events)
     for r in rows:
-        if not r["singing"]:
+        if not r["singing"] or any(a <= r["t"] <= b for a, b in talk):
             continue
         last = runs[-1][-1] if runs else None
         if last and r["t"] - last["t"] < 0.45 and (r["song"] is None) == (last["song"] is None) and r["mode"] == last["mode"]:
@@ -169,6 +183,17 @@ def sung_parts(rows: list[dict], events: list[dict], song, io=0.0) -> list[dict]
         if timed:
             p["timed_words"] = timed      # t: seconds into the recording; late: seconds behind the song (- = ahead)
         out.append(p)
+    return out
+
+
+def talking(events: list[dict]) -> list[tuple[float, float]]:
+    """When they were talking instead of singing: (from, to) in seconds, up to 3 s before the song came back."""
+    out = []
+    for e in events:
+        if e["event"] == "paused":
+            out.append((e["t"] - e["data"]["talking"], 1e9))
+        elif e["event"] in ("resumed", "together") and out and out[-1][1] == 1e9:
+            out[-1] = (out[-1][0], e["t"] - HELD * BLOCK_S)
     return out
 
 

@@ -53,6 +53,7 @@ es.onmessage=e=>{const n=JSON.parse(e.data);if(!('voice' in n))return;
  words(n.lyrics);
  const key=[n.mode,n.mix,n.singers,n.lane].join();
  if(key!==last){last=key;tell((LANE[n.lane]||NAMES[n.mix||n.mode]||'')+(n.singers?' · '+n.singers+' singer'+(n.singers>1?'s':''):''))}
+ if(!!n.paused!==!!s.paused){if(n.paused)tell('paused - sing on from here, or say "keep going"',1e9);else tell('',1)}
  const live=rings.filter(r=>!r.gone).length;
  if(n.streak<live)rings.forEach(r=>r.gone=r.gone||performance.now());
  for(let k=n.streak<live?0:live;k<n.streak;k++)rings.push({born:performance.now(),gone:0});

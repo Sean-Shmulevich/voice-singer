@@ -21,7 +21,7 @@ from .song import SR, Song
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT = "life_is_a_highway"
 KEYS = {"n": "now_you", "y": "your_turn", "t": "trade", "w": "duet", "k": "karaoke",
-        "a": "acappella", "v": "noband", "b": "full", "x": "auto", "0": "top", "l": "next_lane", " ": "stop",
+        "a": "acappella", "v": "noband", "b": "full", "x": "auto", "0": "top", "l": "next_lane", "r": "resume", " ": "stop",
         "1": "singers_1", "2": "singers_2", "3": "singers_3", "4": "singers_4"}
 
 

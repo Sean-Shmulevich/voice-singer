@@ -130,7 +130,9 @@ class Pitch:
         pk = np.flatnonzero((seg[1:-1] >= seg[:-2]) & (seg[1:-1] > seg[2:]) & (seg[1:-1] > 0.88 * top)) + 1
         k = lo + (int(pk[0]) if len(pk) else int(seg.argmax()))
         a, b, d = ac[k - 1], ac[k], ac[k + 1]
-        k = k + 0.5 * (a - d) / (a - 2 * b + d - 1e-9)
+        bend = a - 2 * b + d
+        if bend < -1e-9:                          # a true peak; at the edge of the range it may not be one
+            k = k + min(0.5, max(-0.5, 0.5 * (a - d) / bend))
         self.hz, self.sure = SR / DEC / k, top
         return self.hz
 

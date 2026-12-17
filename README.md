@@ -45,6 +45,10 @@ the next lane, or say the phrase.
 In `jump`, the song follows your tempo (up to 18% either way) while the part is yours. Talking over the music does
 nothing: only the song's own words, in the right place, count.
 
+Stop singing and start talking to somebody, and the song pauses after a couple of seconds. Sing a few words from where
+you left off and the band comes back in under you, or say "keep going" (or press **R**) for a short run-up. Singing the
+wrong words, humming or going quiet doesn't pause it. This works in every mode where the music plays along with you.
+
 Each recording notes its lane, so after a few sessions you can see them side by side:
 
     uv run python -m singalong.compare
@@ -69,6 +73,9 @@ on screen while it records. Nothing is uploaded, git ignores the folder, and you
 
 Expect roughly 5 to 10 MB a minute. A session where nobody sings isn't kept, and recording stops if
 the disk drops to 1 GB free. `--no-record` turns it off. Tell people before they sing.
+
+While the song is paused for a conversation, the recording goes silent: only the first few seconds of talk, before the
+app notices, and the 3 seconds before the song comes back are kept.
 
 ## Other ways to sing
 
