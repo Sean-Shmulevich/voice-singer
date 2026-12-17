@@ -73,8 +73,19 @@ class Stage:
         v = d.vad
         turn = "you" if not d.eng.playing else "track" if d.mode == "trade" else "both"
         sung = d.mode == "karaoke" and d.eng.playing
+        if d.alone:
+            w = d.song.words
+            k = d.alone["word"]
+            ends = k == d.song.last[w[k].line]
+            lyrics = d.coach.lyrics(w[k].e + 0.3 if ends else w[k].s)      # your place, not a clock's
+        elif sung:
+            lyrics = d.coach.lyrics(d.eng.pos)
+        elif d.paused and d.mode == "karaoke":
+            lyrics = d.coach.lyrics(d.song.words[d.paused["word"]].s - 0.1)
+        else:
+            lyrics = None
         self.state = dict(
-            lane=d.coach.lane if d.mode == "karaoke" else "", lyrics=d.coach.lyrics(d.eng.pos) if sung else d.coach.lyrics(d.song.words[d.paused["word"]].s - 0.1) if d.paused and d.mode == "karaoke" else None,
+            lane=d.coach.lane if d.mode == "karaoke" else "", lyrics=lyrics,
             guide=round(d.coach.gain, 2) if sung else 0,
             paused=bool(d.paused), rec=recording,
             voice=round(max(0.0, min(1.0, (v.level - v.floor - 6) / 35)), 3) if v.speech and v.quiet < 20 else 0,

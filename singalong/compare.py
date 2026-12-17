@@ -25,7 +25,8 @@ def measure(take: Path, songs: Path) -> dict[str, dict]:
     if f.exists() and hashlib.sha256(f.read_bytes()).hexdigest() == info.get("words_sha256"):
         words = json.loads(f.read_text())["words"]
     out: dict[str, dict] = defaultdict(lambda: dict(takes=1, seconds=0.0, due=0, sung=0, heard=0, guide=0.0,
-                                                    late=[], lost=0, takeover=0, handback=0))
+                                                    late=[], lost=0, takeover=0, handback=0,
+                                                    alone=[], alone_due=0, alone_heard=0))
     rows, events = [], []
     for line in (take / "timeline.jsonl").read_text().splitlines():
         try:
@@ -57,6 +58,11 @@ def measure(take: Path, songs: Path) -> dict[str, dict]:
         lane = next((l for t, l in reversed(lane_at) if t <= e["t"] + 0.1), None)
         if lane and e["event"] in ("lost", "takeover", "handback"):
             out[lane][e["event"]] += 1
+        elif e["event"] == "solo":
+            m, s = out["solo"], e["data"]
+            m["alone"].append(s["seconds"])
+            m["alone_due"] += s["last"] - s["first"] + 1
+            m["alone_heard"] += s["heard"]
         elif lane and e["event"] == "word":
             out[lane]["late"].append(e["data"]["late"])
     return dict(out)
@@ -81,9 +87,13 @@ def table(total: dict[str, dict]) -> str:
         rows.append([lane, str(m["takes"]), f"{mins:.1f}", pct(m["sung"], m["due"]), pct(m["heard"], m["sung"]),
                      f"{median(abs(x) for x in m['late']) * 1000:.0f} ms" if m["late"] else "-",
                      pct(m["guide"], 0.9 * m["seconds"]), f"{m['lost'] / mins:.1f}/min" if mins else "-",
-                     f"{m['takeover']}x" if lane == "jump" else "-"])
+                     f"{m['takeover']}x" if lane in ("jump", "solo") else "-"])
     w = [max(len(r[i]) for r in rows) for i in range(len(head))]
-    return "\n".join("  ".join(c.ljust(n) for c, n in zip(r, w)).rstrip() for r in rows)
+    s = total.get("solo")
+    tail = [] if not s or not s["alone"] else [
+        f"\non your own: {len(s['alone'])} times, {median(s['alone']):.0f} s typical, {max(s['alone']):.0f} s longest, "
+        f"{pct(s['alone_heard'], s['alone_due'])} of those words right"]
+    return "\n".join("  ".join(c.ljust(n) for c, n in zip(r, w)).rstrip() for r in rows) + "".join(tail)
 
 
 def main():

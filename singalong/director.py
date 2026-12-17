@@ -7,6 +7,7 @@ from collections import deque
 import numpy as np
 
 from .attention import LATE, Attention
+from .chorus import pick, spots
 from .coach import LANES, NAMES, Coach
 from .ears import BLOCK, Ears, Recogniser, Vad
 from .engine import Engine
@@ -22,6 +23,13 @@ HOLD_LOST = 70      # couldn't place you: wait, then forget it
 MIN_ANSWER = 0.7    # if less than this is left of the line, carry on through the next one
 PARTIAL_LAG = 0.13  # typical delay of a recogniser partial
 
+# The solo lane: the record plays until you come in, then leaves you to it.
+DIP = 0.4           # volume while we make sure it's you and not a cough
+OVER = 15           # blocks of your voice before it dips
+DOUBT = 250         # this long without the song's words: not singing, so back up
+OVERDUE = 1.0       # seconds your next word may be late before the record comes back
+INTERLUDE = 2.5     # a longer gap than this is the band's: it comes back to play it
+
 COMMANDS = {
     "now you": "now_you", "now me": "now_you", "my turn": "now_you", "let me sing": "now_you",
     "your turn": "your_turn", "take it away": "your_turn", "take turns": "trade",
@@ -35,7 +43,7 @@ COMMANDS = {
     "just the vocals": "noband", "no band": "noband", "without the band": "noband",
     "bring back the band": "full", "with the band": "full", "mix it up": "auto",
     "show the words": "lane_gentle", "fade the words": "lane_letgo", "let me jump in": "lane_jump",
-    "hide the words": "lane_memory",
+    "hide the words": "lane_memory", "solo mode": "lane_solo", "new spot": "spot",
     "keep going": "resume", "where were we": "resume",
     "from the top": "top", "start over": "top", "stop the music": "stop", "stop singing": "stop",
 }
@@ -80,6 +88,15 @@ class Director:
         self.focus = Attention()          # singing, or talking to somebody?
         self.paused: dict | None = None   # you started talking: where to pick up again
         self.before = None                # how well you knew it when you last sang
+        self.spots = spots(song)          # solo lane: lines of the chorus to start from
+        self.spot: int | None = None      # about to start there (it waits for the opening strum)
+        self.last_spot: int | None = None
+        self.alone: dict | None = None    # solo lane: the record has stopped and you are singing
+        self.over = 0                     # blocks of your voice over the record
+        self.stopped = False              # "stop" mid-phrase: don't answer the rest of that phrase
+        self.lately: deque = deque([np.zeros(160)], maxlen=12)    # the last 0.12 s of cleaned mic
+        self.louds: deque = deque(maxlen=15)
+        self.soloed = False               # you came in since the last spot
         self.turn_at = 0                  # block when it became your turn
         self.handed = False               # we sang, and now it's your line
         self.at_word: int | None = None   # last word you sang with nothing playing
@@ -120,6 +137,8 @@ class Director:
 
     def _feed(self, mic: np.ndarray, ref: np.ndarray):
         self.t += 1
+        if self.spot is not None and not self.eng.cueing:
+            self._start_spot()
         if self.ears.aec:
             live = self.mode == "acappella" and self.harm.gain > 0.02
             self.ears.aec.trust = (0.5 if self.eng.playing else 0.0) if live else 1.0
@@ -137,17 +156,25 @@ class Director:
             residual = max(residual, 0.12 * self.ears.aec.gain * self.ears.aec.ref_peak)
         was = self.vad.speech
         loud = self.vad.feed(x, residual)
+        self.louds.append(bool(loud))
         if self.vad.speech and not was:
             self.turn_in_song = self.eng.playing
             self.flushed = False
+            if self.eng.playing and self.mode != "trade" and self.ears.aec:
+                # Until now it may have been hearing scraps of the record. Those words aren't yours.
+                self.heard, self.saw = [], []
+                for r in (self.rec, self.witness):
+                    r.reset()
+                    r.feed(np.concatenate(self.lately))
         if loud:
             self.last_voice = self.t
             self.flushed = False
             self._balance(float(np.mean(x ** 2)))
-        if self.eng.playing and self.mode != "trade":
+        if (self.eng.playing or self.alone) and self.mode != "trade":
             self.focus.feed(self.t, x, bool(loud and self.vad.speech))
         if self.mode == "acappella":
             self._harmonise()
+        self.lately.append(x)
         done = self.rec.feed(x)
         if done:
             self.heard += done
@@ -163,7 +190,11 @@ class Director:
             self._song_paused()
         self.was_playing = playing
 
-        if self.mode == "trade":
+        if self.stopped:
+            if self.vad.quiet > HOLD_LOST:
+                self.stopped = False
+                self._forget()
+        elif self.mode == "trade":
             if not playing:
                 self._listen()
             elif self.vad.speech and self.vad.quiet > HOLD_LOST:
@@ -176,6 +207,8 @@ class Director:
                     return
             elif self.paused:
                 self._come_back()
+            elif self.alone:
+                self._on_your_own()
             else:
                 self._join(words)
             if self.vad.speech and self.vad.quiet > HOLD_LOST:
@@ -297,6 +330,8 @@ class Director:
         self.you.clear()
         if self.eng.pos >= self.eng.n / SR - 0.1:
             self.expect = 0
+            if self.mode == "karaoke" and self.coach.lane == "solo" and self.soloed and not self.alone:
+                self._new_spot()           # the end: another go, unless nobody is singing
         if self.paused:
             self.expect = self.paused["word"]
         self.turn_at = self.t
@@ -377,15 +412,19 @@ class Director:
         """You're talking, not singing: stop, and remember the place you stopped singing."""
         f, w = self.focus, self.song.words
         end, began = f.stopped_at(), f.began()
+        alone = self.alone
         sang_to = f.hit[1]
-        if (began - end) < 400:
+        if alone:
+            i, help_ = alone["word"] + 1, None
+            self._solo_over()
+        elif (began - end) < 400:
             i = max(sang_to, min(sang_to + 4, self.song.word_at(self._song_time(end) - 0.1))) + 1
             help_ = self.before
         else:
             # You had been letting the song play: pick up from where the talking began.
             i, help_ = self.song.word_at(self._song_time(began)), None
         i = min(i, len(w) - 1)
-        self.paused = dict(word=i, help=help_ or self.coach.state())
+        self.paused = dict(word=i, help=help_ or self.coach.state(), alone=bool(alone))
         self.eng.halt(0.5)
         self._forget()
         self.log.append((self.t, "paused", dict(word=i, song=w[i].s, talking=round((self.t - began) / 100, 2))))
@@ -405,7 +444,12 @@ class Director:
                 hit = sum(similar(a, self.keys[j - k]) == 1 for k, a in enumerate(tail[:span]) if j >= k)
                 if hit >= span - 1:
                     self.log.append((self.t, "placed", (max(0, j - hit + 1), j)))
-                    self._resume(w[j].e + PARTIAL_LAG + self.io_delay, j)
+                    if self.paused["alone"]:
+                        self.log.append((self.t, "resumed", dict(word=j, song=w[j].e)))
+                        self.paused = None
+                        self._go_alone([j])
+                    else:
+                        self._resume(w[j].e + PARTIAL_LAG + self.io_delay, j)
                     return
 
     def _resume(self, at: float, word: int):
@@ -420,7 +464,8 @@ class Director:
         else:
             self.coach.restart(at)
         self.before = None
-        self.paused = None
+        self.paused = self.alone = None
+        self.over = 0
         self.focus.reset()
         self.vox_on = not karaoke
         lead, band, back = (MIXES[self.mix] if self.mode == "acappella" else
@@ -434,6 +479,111 @@ class Director:
         self._restart_timer()
         self.you.clear()
         self.log.append((self.t, "together", at))
+
+    # ------------------------------------------------------------ the solo lane
+    def _new_spot(self):
+        """Somewhere in the chorus, as soon as nothing else is sounding."""
+        if self.alone:
+            self._solo_over()
+        self.paused = None
+        self.spot = pick(self.song, self.spots, self.last_spot, self.rng)
+
+    def _start_spot(self):
+        line, self.spot = self.spot, None
+        self.last_spot, self.soloed = line, False
+        self._forget()
+        self.log.append((self.t, "spot", line))
+        self._start_together(self.song.onset(self.song.first[line]))
+
+    def _coming_in(self):
+        """The record is playing. Is that you?"""
+        v, pos = self.vad, self.eng.pos
+        if v.speech and v.quiet < 10:
+            self.over += 1
+        elif v.quiet > 30:
+            self.over = 0
+        self.coach.dip = DIP if OVER < self.over < DOUBT else 1.0
+        # On headphones the mic only ever hears you, so two words will do. On speakers, be surer.
+        a = self.ears.aec
+        need = 2 if a is None or (a.seen > 150 and a.gain < 1e-4) else 3
+        got = self.coach.knows(pos, need) if v.speech and v.quiet < 30 else []
+        if got:
+            self.log.append((self.t, "takeover", got[-1]))
+            self.eng.halt(0.35)
+            self._go_alone(got)
+
+    def _go_alone(self, got: list[int]):
+        self.soloed, self.over = True, 0
+        self.alone = dict(word=got[-1], at=self.song.words[got[-1]].e, since=self.t, voice=self.t, placed=self.t, first=got[0],
+                          heard=set(got), words=None, flushed=False)
+        self.expect = got[-1] + 1
+        self.focus.sang(self.t - LATE, got[-1])
+
+    def _on_your_own(self):
+        """Nothing is playing. Keep your place from your words, and notice when you stop."""
+        a, w = self.alone, self.song.words
+        if self.focus.talking():
+            self._pause()
+            return
+        # A lone loud block is a bump in the road. A voice fills most of a stretch.
+        if sum(self.louds) >= 8:
+            a["voice"] = self.t
+        quiet = self.t - a["voice"]
+        if quiet < 30:
+            a["flushed"] = False
+        elif not a["flushed"]:
+            a["flushed"] = True                         # a breath, or the end: commit to all it heard
+            self.heard += self.rec.flush()
+            self.saw += self.witness.flush()
+        words = (self.saw + self.witness.partial, self.heard + self.rec.partial)
+        if words != a["words"]:
+            a["words"] = words
+            found = []
+            for said in words:
+                n = min(9, sum(x != "[unk]" for x in said))
+                m = self.matcher.find(said, a["word"] + 2 - n) if n else None
+                ahead = m.end - a["word"] if m else 0
+                if 0 < ahead <= 2 or (0 < ahead <= 8 and m.n >= 3):
+                    found.append(m)
+            if found:
+                m = max(found, key=lambda m: m.score)
+                a["heard"].update(range(max(a["first"], m.end - m.n + 1), m.end + 1))
+                a.update(word=m.end, placed=self.t, at=w[m.end].e + PARTIAL_LAG)
+                self.expect = m.end + 1
+                self.focus.sang(self.t - LATE, m.end)
+                self.log.append((self.t, "placed", (max(0, m.end - m.n + 1), m.end)))
+        if quiet < 60:
+            return
+        # You've stopped. What comes next, and is it late yet?
+        n, here = a["word"] + 1, w[a["word"]].e
+        if a["placed"] < a["voice"] - 60:
+            # You sang on after the last word it caught: go by the clock, but not far.
+            here = max(here, a["at"] + (a["voice"] - a["placed"]) / 100)
+            while n < len(w) and n < a["word"] + 10 and w[n].s < here - 0.1:
+                n += 1
+        if n >= len(w):
+            if quiet > OVERDUE * 100:
+                self._new_spot()
+            return
+        gap = max(0.0, w[n].s - here)
+        if gap > INTERLUDE:
+            if quiet >= OVERDUE * 100:
+                self._take_back(min(here + quiet / 100, w[n].s - 0.5), n)
+        elif quiet >= (gap + OVERDUE) * 100:
+            self._take_back(self.song.onset(n), n)
+
+    def _take_back(self, at: float, n: int):
+        self._solo_over()
+        self.log.append((self.t, "handback", n))
+        self._forget()
+        self._start_together(at)
+        self.focus.hit, self.focus.hits = (self.t, n - 1), 3      # you have been singing: talking still pauses it
+
+    def _solo_over(self):
+        a, self.alone = self.alone, None
+        end = a["voice"]
+        self.log.append((self.t, "solo", dict(first=a["first"], last=a["word"], heard=len(a["heard"]),
+                                              seconds=round(max(0, end - a["since"]) / 100, 1))))
 
     def _restart_timer(self):
         # Vosk's word times count all audio it was ever fed, straight through resets.
@@ -460,7 +610,10 @@ class Director:
             for j in self.coach.listen(self.saw + self.witness.partial, pos):
                 self._sang(j, self.t - LATE)
         if self.mode == "karaoke":
-            self.coach.update(self)
+            if self.coach.lane == "solo" and not self.alone and self.eng.stop_at is None:
+                self._coming_in()
+            if not self.alone:
+                self.coach.update(self)
 
     def _sang(self, j: int, t: int):
         """Word j of the song, sung in its place, at about block t."""
@@ -505,7 +658,9 @@ class Director:
         if self.t % 10:
             return
         span = 0.06 if self.mode == "karaoke" else 0.18
-        if self.mode == "karaoke" and self.coach.lane == "jump":
+        if self.mode == "karaoke" and self.coach.lane == "solo":
+            span = 0.0
+        elif self.mode == "karaoke" and self.coach.lane == "jump":
             span = 0.18 if self.coach.holder == "you" else 0.0    # your part, your tempo; its part, the record's
         want = 1.0
         if len(self.you) >= 3 and self.t - self.last_voice < 400:
@@ -562,6 +717,7 @@ class Director:
         self.say(f"  » {cmd.replace('_', ' ')}")
         self.cmd_until = self.t + 60
         self._forget()
+        self.spot, self.stopped = None, cmd == "stop"
         if cmd == "resume":
             if self.paused:
                 i = self.paused["word"]
@@ -569,6 +725,18 @@ class Director:
             return
         if cmd in ("stop", "top", "trade", "now_you", "your_turn"):
             self.paused = None
+        if cmd == "spot" or (cmd == "karaoke" and self.coach.lane == "solo"):
+            self.mode, self.pending, self.vox_on = "karaoke", None, False
+            if self.coach.lane != "solo":
+                self.coach.set_lane("solo")
+                self.log.append((self.t, "lane", "solo"))
+            self._new_spot()
+            return
+        if self.alone and cmd != "now_you" and cmd != "lane_solo":
+            n = min(self.alone["word"] + 1, len(song.words) - 1)
+            self._solo_over()
+            if cmd == "next_lane" or cmd.startswith("lane_"):
+                self._start_together(song.onset(n))     # the other lanes need the band
         if cmd == "now_you":
             if self.mode == "karaoke":
                 self.coach.know, self.coach.holder = 1.0, "you"   # it fades itself out
@@ -630,7 +798,7 @@ class Director:
             self.coach.set_lane(lane)
             self.log.append((self.t, "lane", lane))
             self.say(f"  ◉ karaoke: {NAMES[lane]}")
-            if self.mode != "karaoke":
+            if self.mode != "karaoke" or lane == "solo":
                 self.do("karaoke")
         elif cmd in ("noband", "full", "auto"):
             self.style = cmd

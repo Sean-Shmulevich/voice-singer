@@ -41,7 +41,7 @@ function words(L){
  ly.style.opacity=L?L.show:0;if(!L)return;
  if(L.line!==shown){shown=L.line;nowEl.replaceChildren(...L.now.flatMap(w=>{const e=document.createElement('span');e.textContent=w;return[e,' ']}));nextEl.textContent=L.next}
  [...nowEl.children].forEach((e,i)=>{e.className=i===L.at?'at':i<L.at?'on':''})}
-const LANE={gentle:'the words stay, the voice fades as you find it',letgo:'the voice fades, then the words',jump:'jump in wherever you know it',memory:'from memory'};
+const LANE={gentle:'the words stay, the voice fades as you find it',letgo:'the voice fades, then the words',jump:'jump in wherever you know it',memory:'from memory',solo:'jump in and you\'re on your own'};
 function tell(x,ms=2600){say.textContent=x;say.classList.add('on');clearTimeout(timer);timer=setTimeout(()=>say.classList.remove('on'),ms)}
 const es=new EventSource('live');
 es.onmessage=e=>{const n=JSON.parse(e.data);if(!('voice' in n))return;

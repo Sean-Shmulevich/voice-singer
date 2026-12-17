@@ -28,7 +28,7 @@ There is no band. Your voice comes back as one to four harmony singers, in the s
 Or use no buttons at all: start singing and the others find you. Stop for a couple of lines and they wait.
 Say "two singers", "four singers", "backing singers", "everyone in" or "just me" to change things.
 
-## Karaoke, four ways
+## Karaoke, five ways
 
     uv run python -m singalong happy --mode karaoke --lane gentle
 
@@ -41,9 +41,15 @@ the next lane, or say the phrase.
 | `letgo` | fade once the guide has gone | the same | "fade the words" |
 | `jump` | always | sings the song; steps back when you come in, takes over when you stop | "let me jump in" |
 | `memory` | only a hint when you stall | silent until you are lost | "hide the words" |
+| `solo` | always | starts at a line of the chorus; come in and everything stops, so you're on your own; stop and the record comes back | "solo mode" |
 
 In `jump`, the song follows your tempo (up to 18% either way) while the part is yours. Talking over the music does
 nothing: only the song's own words, in the right place, count.
+
+In `solo`, the record dips when it hears you and stops once it knows your words. Sing as long as you like: it waits
+through breaths and returns when your next word is about a second late. Press **S** or say "new spot" for another line.
+The chorus is whatever lines come back in the song; to choose your own, add `"chorus": [12, 13]` (the `line` numbers)
+to its `song.json`.
 
 Stop singing and start talking to somebody, and the song pauses after a couple of seconds. Sing a few words from where
 you left off and the band comes back in under you, or say "keep going" (or press **R**) for a short run-up. Singing the

@@ -127,8 +127,8 @@ def test_lanes_switch_live_without_a_jump_in_volume(song, model):
     r.d.do("karaoke")
     r.run(4)
     last = r.eng._g[0]
-    for _ in range(4):
-        r.d.do("next_lane")
+    for lane in ("letgo", "jump", "memory", "gentle"):     # (solo starts somewhere else on purpose)
+        r.d.do("lane_" + lane)
         for _ in range(60):
             r.step()
             assert abs(r.eng._g[0] - last) < 0.1

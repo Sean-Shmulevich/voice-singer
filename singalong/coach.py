@@ -4,6 +4,8 @@ Lanes are different answers to the same question, kept side by side so they can 
   gentle  words always on screen; the guide voice fades as you show you know them, and returns if you slip
   letgo   the same, but once the guide has gone the words fade too
   jump    the guide sings the song; come in wherever you know it and it steps back; stop and it takes over
+  solo    starts at a line of the chorus; come in and the record stops, so you are on your own; stop and it
+          comes back (who plays when is decided in director.py)
   memory  band only and no words; a hint when you stall, and the guide if you are lost
 """
 from __future__ import annotations
@@ -12,9 +14,9 @@ from collections import deque
 
 from .match import UNK, similar
 
-LANES = ("gentle", "letgo", "jump", "memory")
+LANES = ("gentle", "letgo", "jump", "memory", "solo")
 NAMES = {"gentle": "words stay, voice fades", "letgo": "voice fades, then the words", "jump": "jump in where you know it",
-         "memory": "from memory"}
+         "memory": "from memory", "solo": "jump in and you're on your own"}
 FULL = 0.9            # guide voice at its loudest
 KNOW, SHAKY = 0.75, 0.35   # at KNOW the guide is silent, at SHAKY it is all the way up
 FALL, RISE = 6.0, 0.7      # seconds for the guide to go from full to nothing, and back
@@ -28,6 +30,7 @@ class Coach:
     def __init__(self, song, lane="gentle", guide=True):
         self.song, self.lane, self.guide = song, lane, guide
         self.keys = [w.key for w in song.words]
+        self.dip = 1.0             # solo: everything drops to this while we make sure it's you
         self.restart(0.0)
 
     def restart(self, pos: float, keep=False):
@@ -39,6 +42,7 @@ class Coach:
         self.seen: list[str] = []
         self.quiet = 0.0                              # seconds of words gone by unsung
         self.slips = 0                                # words missed in a row
+        self.dip = 1.0
         if not keep:
             self.know = 1.0 if self.lane == "memory" else 0.0
             self.holder = "guide" if self.lane == "jump" else "you"
@@ -57,7 +61,7 @@ class Coach:
 
     @property
     def wants_guide(self) -> bool:
-        return self.guide or self.lane == "jump"       # without a guide there is nobody to jump in on
+        return self.guide or self.lane in ("jump", "solo")       # without a guide there is nobody to jump in on
 
     def set_lane(self, lane: str):
         was = self.gain
@@ -133,11 +137,14 @@ class Coach:
         else:
             self.know += 0.2 * (0 - self.know)
 
+    def knows(self, pos: float, need=JUMP_WORDS) -> list[int]:
+        """Enough real lyric words within a stretch of five, sung on time: they know this bit."""
+        got = {j for at, j in self.recent if pos - at < 3.0}
+        return sorted(got) if any(sum(j in got for j in range(a, a + 5)) >= need for a in got) else []
+
     def _hand_over(self, d, pos, now):
         if self.holder == "guide":
-            got = {j for at, j in self.recent if pos - at < 3.0}
-            # Three real lyric words within a stretch of five, sung on time: they know this bit.
-            if any(sum(j in got for j in range(a, a + 5)) >= JUMP_WORDS for a in got):
+            if self.knows(pos):
                 self.holder, self.know = "you", 0.85
                 d.log.append((d.t, "takeover", now))
         elif self.lost or self.know < 0.4:
@@ -153,11 +160,13 @@ class Coach:
             want = max(want, 0.65)
         if self.lane == "jump":
             want = FULL if self.holder == "guide" else 0.0
+        if self.lane == "solo":
+            want = FULL
         if not self.wants_guide:
             want = 0.0
         fall = 1.4 if self.lane == "jump" else FALL     # a handover is quicker than a lesson, still a fade
         self.gain += min(STEP / RISE * FULL, max(-STEP / fall * FULL, want - self.gain))
-        d.eng.fade_to(self.gain, 1.0, STEP)
+        d.eng.fade_to(self.gain * self.dip, self.dip, STEP)
 
     def _words(self):
         want = 0.0 if self.lane == "memory" else 1.0
