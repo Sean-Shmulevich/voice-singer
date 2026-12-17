@@ -14,5 +14,9 @@ def test_find_song_by_loose_name(tmp_path, monkeypatch):
     assert live.find_song("Not Here Yet").name == "not_here_yet"   # so the error can say where to put it
     for q in ("She's From Texas", f"She{chr(0x2019)}s From Texas", "shes_from_texas"):
         assert live.find_song(q).name == "shes_from_texas"
+    (tmp_path / "songs" / "youre_the_one_that_i_want").mkdir()
+    (tmp_path / "songs" / "youre_the_one_that_i_want" / "song.json").write_text("{}")
+    for q in ("You're the One That I Want", f"You{chr(0x2019)}re the One That I Want", "the one that i want"):
+        assert live.find_song(q).name == "youre_the_one_that_i_want"
     with pytest.raises(SystemExit):
         live.find_song("h")                                        # matches both
