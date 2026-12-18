@@ -18,5 +18,10 @@ def test_find_song_by_loose_name(tmp_path, monkeypatch):
     (tmp_path / "songs" / "youre_the_one_that_i_want" / "song.json").write_text("{}")
     for q in ("You're the One That I Want", f"You{chr(0x2019)}re the One That I Want", "the one that i want"):
         assert live.find_song(q).name == "youre_the_one_that_i_want"
+    (tmp_path / "songs" / "im_gonna_be_500_miles").mkdir()
+    (tmp_path / "songs" / "im_gonna_be_500_miles" / "song.json").write_text("{}")
+    for q in ("I'm Gonna Be (500 Miles)", "I'm Gonna Be", "500 miles", "im_gonna_be_500_miles"):
+        assert live.find_song(q).name == "im_gonna_be_500_miles"
+    assert live.find_song("Something (New)!").name == "something_new"
     with pytest.raises(SystemExit):
         live.find_song("h")                                        # matches both

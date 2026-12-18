@@ -62,7 +62,8 @@ def find_song(name: str | None) -> Path:
         return Path(name)
     songs = ROOT / "songs"
     ready = sorted(p.parent for p in songs.glob("*/song.json"))
-    slug = lambda s: "_".join(s.lower().replace("'", "").replace(chr(0x2019), "").replace("-", " ").replace("_", " ").split())
+    # Punctuation never matters: "I'm Gonna Be (500 Miles)" is im_gonna_be_500_miles.
+    slug = lambda s: "_".join("".join(c if c.isalnum() else "" if c in "'" + chr(0x2019) else " " for c in s.lower()).split())
     if name is None:
         return songs / DEFAULT
     want = slug(name)
